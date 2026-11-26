@@ -697,6 +697,10 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
         create.krnlIE.getIntFromArrayAsLiterals(axesAttrs, rawAxesIE);
       }
     }
+    // An empty axes list reduces over all dimensions, as for missing axes,
+    // unless noop_with_empty_axes is set. Shape inference does the same.
+    if (!hasNoAxes && !dynamicAxes && rawAxesIE.empty() && !isNoop)
+      hasNoAxes = true;
 
     //////////////////////////////////////////////////////////////////////
     // Reduction over all dimensions to a scalar value.
