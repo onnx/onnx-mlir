@@ -21,9 +21,12 @@
 // iteration bounds, a search window [parFirst, parLast), an optional collapse
 // window [parFirst, collapseLast), excluded levels, and the site's cost.
 //
-// A level is *parallelizable* if it lies in the search window and is not
-// excluded, and *collapsible* if it also lies in the collapse window and has a
-// literal-zero lower bound (what krnl.collapse requires).
+// Two properties of a level, needed in different places. It is *parallelizable*
+// if it lies in the search window and the site did not exclude it, and
+// fusable if it additionally lies in the collapse claim and has a
+// literal-zero lower bound, which is what krnl.collapse requires. Fusable
+// implies parallelizable; the converse fails, and conflating the two costs
+// regions.
 //
 // Sizes are only partly known at compile time: every width is a
 // TripCountProduct, a literal part and a count of dynamic sizes, and a dynamic
