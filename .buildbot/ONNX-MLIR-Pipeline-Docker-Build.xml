@@ -1,5 +1,5 @@
 <?xml version="1.1" encoding="UTF-8"?>
-<flow-definition plugin="workflow-job@1602.v2a_70b_80a_2396">
+<flow-definition plugin="workflow-job@1622.vc41c189cb_e5f">
   <actions>
     <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2293.v6e7193cec599"/>
     <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2293.v6e7193cec599">
@@ -37,7 +37,7 @@ The &quot;head&quot; branch is the actual branch that is to be merged. The &quot
 The GitHub Plugin has a &quot;bug&quot; that it would use the SHA we are building to post the commit status. So if we build the &quot;merge&quot; branch, it would post to the wrong &quot;merge&quot; SHA. The GitHub Pull Request Builder Plugin handles building either branch correctly.</description>
   <keepDependencies>false</keepDependencies>
   <properties>
-    <hudson.plugins.jira.JiraProjectProperty plugin="jira@3.22"/>
+    <hudson.plugins.jira.JiraProjectProperty plugin="jira@3.23-e6d2843d355d"/>
     <jenkins.model.BuildDiscarderProperty>
       <strategy class="hudson.tasks.LogRotator">
         <daysToKeep>-1</daysToKeep>
@@ -155,7 +155,7 @@ The GitHub Plugin has a &quot;bug&quot; that it would use the SHA we are buildin
       </triggers>
     </org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
   </properties>
-  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@4390.va_61c07eb_2f72">
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@4403.v471713a_cea_19">
     <script>/* Script here should be minimal. It mainly does two things:
  *
  * 1. Check if webhook event is sent by one of the admins
@@ -171,7 +171,7 @@ node {
     withCredentials([
         string(credentialsId: &apos;ONNX-MLIR-GitHub-Admins&apos;,
                variable:      &apos;GITHUB_REPO_ADMINS&apos;),
-        string(credentialsId: &apos;jenkins-buildbot-access-token&apos;,
+        string(credentialsId: &apos;GITHUB-ONNXMLIR-TOKEN&apos;,
                variable:      &apos;GITHUB_REPO_ACCESS_TOKEN&apos;) ]) {
 
         /* In order to checkout the PR source to load the Jenkinsfile,
@@ -188,7 +188,6 @@ node {
              * cannot pass the gate (f002 fix).
              */
              if (!GITHUB_REPO_ADMINS.tokenize().contains(GITHUB_PR_SENDER)) {
-
                 /* Just post the comment once */
                 if (CPU_ARCH == &apos;s390x&apos;)
                     post_pr_comment(&quot;${GITHUB_PR_COMMENT_URL}&quot;,
