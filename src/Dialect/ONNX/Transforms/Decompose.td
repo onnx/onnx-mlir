@@ -141,6 +141,25 @@ def ReduceLogSumOpPattern
 //===----------------------------------------------------------------------===//
 // ONNXReduceLogSumExpOp %X
 //===----------------------------------------------------------------------===//
+def IsEmptyTensor
+    : Constraint<CPred<"::onnx_mlir::hasStaticShape($_self.getType()) && "
+                       "::onnx_mlir::getNumberOfElements("
+                       "mlir::cast<ShapedType>($_self.getType())) == 0">,
+          "is a tensor with no elements">;
+
+def NoopIsFalse
+    : Constraint<CPred<"mlir::cast<IntegerAttr>($_self).getSInt() == 0">,
+          "noop_with_empty_axes attribute is false">;
+
+// Empty axes without noop_with_empty_axes reduce over all dimensions, the same
+// as no axes. Use no axes, since the Squeeze in ReduceLogSumExpOpPattern2
+// would squeeze nothing with empty axes.
+def ReduceLogSumExpOpEmptyAxesPattern
+    : Pat<(ONNXReduceLogSumExpOp $oprd, $axes, $keepdims, $noop),
+          (ONNXReduceLogSumExpOp $oprd, (CreateNoneValue), $keepdims, $noop),
+          [(IsEmptyTensor:$axes), (NoopIsFalse:$noop)], [],
+          (addBenefit 2)>;
+
 // keepdims is true
 def ReduceLogSumExpOpPattern1
     : Pat<(ONNXReduceLogSumExpOp $oprd, $axes, $keepdims, $noop),
