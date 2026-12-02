@@ -36,11 +36,11 @@ LogicalResult ONNXSliceOpShapeHelper::computeShape() {
     return failure();
   if (startsSize == ShapedType::kDynamic)
     return op->emitError("starts must have a statically known length");
-  if (startsSize < 0 || static_cast<uint64_t>(startsSize) > dataRank)
+  if (static_cast<uint64_t>(startsSize) > dataRank)
     return op->emitError("starts length must not exceed the data rank");
 
   int64_t endsSize = createIE->getArraySize(operandAdaptor.getEnds());
-  if (endsSize != startsSize)
+  if (!ShapedType::isDynamic(endsSize) && endsSize != startsSize)
     return op->emitError("starts and ends must have the same length");
 
   uint64_t sliceRank = startsSize;
@@ -54,6 +54,11 @@ LogicalResult ONNXSliceOpShapeHelper::computeShape() {
       axesIntLit.emplace_back(i);
   } else {
     int64_t axesSize = createIE->getArraySize(axes);
+    if (ShapedType::isDynamic(axesSize)) {
+      if (isInDimAnalysisMode())
+        return failure();
+      return op->emitError("Axes must have a statically known length");
+    }
     if (axesSize != startsSize)
       return op->emitError("starts and axes must have the same length");
     SmallVector<IndexExpr, 4> axesSymbol;
@@ -75,7 +80,7 @@ LogicalResult ONNXSliceOpShapeHelper::computeShape() {
   Value stepsValue = operandAdaptor.getSteps();
   if (!isNoneValue(stepsValue)) {
     int64_t stepsSize = createIE->getArraySize(stepsValue);
-    if (stepsSize != startsSize)
+    if (!ShapedType::isDynamic(stepsSize) && stepsSize != startsSize)
       return op->emitError("starts and steps must have the same length");
   }
 
@@ -97,7 +102,7 @@ LogicalResult ONNXSliceOpShapeHelper::computeShape() {
     if (startInput.isUndefined())
       return op->emitError("start input parameter could not be processed");
     // Get end.
-    SymbolIndexExpr endInput =
+    IndexExpr endInput =
         createIE->getIntFromArrayAsSymbol(operandAdaptor.getEnds(), i);
     if (endInput.isUndefined())
       return op->emitError("end input parameter could not be processed");
@@ -190,16 +195,18 @@ LogicalResult ONNXSliceOp::inferShapes(
   if (!isNoneValue(axes) && !getONNXConstantOp(axes))
     return success();
 
+  // The helper handles omitted operands. Only materialize defaults once shape
+  // inference succeeds so the operation is unchanged on failure.
+  Type elementType =
+      mlir::cast<ShapedType>(getData().getType()).getElementType();
+  ONNXSliceOpShapeHelper shapeHelper(getOperation(), {});
+  if (failed(shapeHelper.computeShapeAndUpdateType(elementType)))
+    return failure();
+
   const auto startsType =
       mlir::dyn_cast<RankedTensorType>(getStarts().getType());
   assert(startsType != nullptr && "starts type is not a RankedTensorType");
   auto startsDim = startsType.getShape()[0];
-  if (ShapedType::isDynamic(startsDim)) {
-    Type elementType =
-        mlir::cast<ShapedType>(getData().getType()).getElementType();
-    ONNXSliceOpShapeHelper shapeHelper(getOperation(), {});
-    return shapeHelper.computeShapeAndUpdateType(elementType);
-  }
   {
     OpBuilder builder(this->getContext());
     OnnxBuilder createONNX(builder, this->getLoc());
@@ -229,8 +236,5 @@ LogicalResult ONNXSliceOp::inferShapes(
     }
   }
 
-  Type elementType =
-      mlir::cast<ShapedType>(getData().getType()).getElementType();
-  ONNXSliceOpShapeHelper shapeHelper(getOperation(), {});
-  return shapeHelper.computeShapeAndUpdateType(elementType);
+  return success();
 }
