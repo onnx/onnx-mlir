@@ -209,7 +209,7 @@ def call() {
                      value: 'closed' } }
         steps {
           withCredentials([
-            string(credentialsId: 'jenkins-buildbot-access-token',
+            string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
                    variable: 'GITHUB_REPO_ACCESS_TOKEN'),
             /* Settings for ghcr.io */
             string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
@@ -267,7 +267,7 @@ def call() {
           stage('Publish docker images') {
             steps {
               withCredentials([
-                string(credentialsId: 'jenkins-buildbot-access-token',
+                string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
                        variable: 'GITHUB_REPO_ACCESS_TOKEN'),
                 /* Settings for ghcr.io */
                 string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
@@ -296,19 +296,19 @@ def call() {
         publish_modelzoo_report(modelZooBuildBadge)
       }
       success {
-        withCredentials([string(credentialsId: 'jenkins-buildbot-access-token',
+        withCredentials([string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
                                 variable: 'GITHUB_REPO_ACCESS_TOKEN')]) {
           post_build_status("${GITHUB_EVENT}", 'success')
         }
       }
       failure {
-        withCredentials([string(credentialsId: 'jenkins-buildbot-access-token',
+        withCredentials([string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
                                 variable: 'GITHUB_REPO_ACCESS_TOKEN')]) {
           post_build_status("${GITHUB_EVENT}", 'failure')
         }
       }
       aborted {
-        withCredentials([string(credentialsId: 'jenkins-buildbot-access-token',
+        withCredentials([string(credentialsId: 'GITHUB-ONNXMLIR-TOKEN',
                                 variable: 'GITHUB_REPO_ACCESS_TOKEN')]) {
           post_build_status("${GITHUB_EVENT}", 'aborted')
         }
