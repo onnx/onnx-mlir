@@ -109,4 +109,8 @@ void populateLoweringONNXShapeOpToLinalgPattern(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &typeConverter,
     mlir::MLIRContext *ctx, const std::string &linalgOps, bool useLinalgPath);
 
+void populateLoweringONNXTransposeOpToLinalgPattern(
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &typeConverter,
+    mlir::MLIRContext *ctx, const std::string &linalgOps, bool useLinalgPath);
+
 } // namespace onnx_mlir
