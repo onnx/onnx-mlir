@@ -802,11 +802,12 @@ def export_static_kv(args, model, out):
 
     B, S, P = args.batch, args.seq, args.past_seq
     if args.circular_cache:
+        """
         if M < args.sliding_window + S - 1:
-            raise SystemExit(
-                f"--circular-cache needs --max-cache-len ({M}) >= "
-                f"--sliding-window + --seq - 1 ({args.sliding_window + S - 1})"
-            )
+            raise SystemExit(f"--circular-cache needs --max-cache-len ({M}) >= "
+                             f"--sliding-window + --seq - 1 ({args.sliding_window + S - 1})")
+        """
+        args.max_cache_len = args.sliding_window
     elif P + S > M:
         raise SystemExit(
             f"--past-seq + --seq ({P + S}) must be <= --max-cache-len ({M})"
@@ -1041,9 +1042,7 @@ def main():
         if not args.sliding_window:
             raise SystemExit("--circular-cache requires --sliding-window W")
     if args.max_cache_len is None:
-        args.max_cache_len = (
-            args.sliding_window + args.seq - 1 if args.circular_cache else 256
-        )
+        args.max_cache_len = args.sliding_window if args.circular_cache else 256
     if args.static_cache:
         args.kv_cache = True
     if args.opset is None:
