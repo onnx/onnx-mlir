@@ -206,7 +206,7 @@ struct ONNXFusedSplitOpGatherLowering
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
           /*collapseLastExclusiveDim=*/parLevels,
-          {.minTripCount = 4, .bodyCost = D, .mustRepayFork = true});
+          {.minTripCount = 4, .bodyCost = workUnits(D)});
       if (enableParallel) {
         plan.tryCreateParallel(create.krnl, fusedOp.getOperation(),
             "simd-split-op-gather fused outer loop", lbs, ubs);

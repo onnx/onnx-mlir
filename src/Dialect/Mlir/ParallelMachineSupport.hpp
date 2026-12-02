@@ -106,10 +106,6 @@ struct ParallelTuning {
   // so measured per target, not derived from forkCost.
   int64_t memcpyMinParallelBytes;
   int64_t memcpyChunkBytes;
-  // Honor KrnlParallelCost::mustRepayFork at the sites that set it. Not
-  // a target property: an off switch (--parallel-must-repay-fork=false)
-  // to compare against the placement without that test, from the same build.
-  bool honorMustRepayFork = true;
 };
 
 //===----------------------------------------------------------------------===//

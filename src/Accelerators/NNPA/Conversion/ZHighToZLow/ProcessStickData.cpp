@@ -240,9 +240,7 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
     // Small tensors are entered once for little work, so the region must
     // repay its fork cost.
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ rank,
-        {.minTripCount = 8,
-            .bodyCost = workPerValue * stickLen,
-            .mustRepayFork = true});
+        {.minTripCount = 8, .bodyCost = workUnits(workPerValue * stickLen)});
     parId = plan.findParallelDim(
         op, "compiler-generated stickify", tiledLbs, tiledUbs);
     if (parId == NO_PAR_FOUND)
@@ -689,9 +687,7 @@ struct FuzedStickUnstickGenericLayerNormaOpLowering
     KrnlParallelPlan plan(outerOptLoops, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parRank,
         /*collapseLastExclusiveDim=*/outerRank,
-        {.minTripCount = 4,
-            .bodyCost = 10 * B * E1.getLiteral(),
-            .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(10 * B * E1.getLiteral())});
     if (enableParallel) {
       // LBs and UBs are here only used to determine when/where parallelism is
       // good; not used in the actual LB/UB of the actual loops.

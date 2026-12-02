@@ -5,7 +5,7 @@
 
 //===---------- LayoutTransform.cpp - Lowering Layout Transform Op --------===//
 //
-// Copyright 2022-2023 The IBM Research Authors.
+// Copyright 2022-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -145,7 +145,7 @@ struct ONNXLayoutTransformOpLowering
     // level, no fusion is possible, and the site keeps today's behaviour.
     KrnlParallelPlan plan(loopDefs, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/rank, /*collapseLastExclusiveDim=*/E1,
-        {.minTripCount = 8, .bodyCost = modVal, .mustRepayFork = true});
+        {.minTripCount = 8, .bodyCost = workUnits(modVal)});
     if (enableParallel) {
       // TODO: may want to check if ub of rank makes sense here.
       plan.tryCreateParallel(

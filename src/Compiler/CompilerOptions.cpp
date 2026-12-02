@@ -97,7 +97,7 @@ int64_t collapseMinParTripCountFloor;                  // common for both
 int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
 int64_t parallelForkCost;                              // common for both
-bool parallelMustRepayFork;                            // common for both
+bool parallelForkTestStatic;                           // common for both
 int64_t parallelExpectedThreads = -1;                  // onnx-mlir only;
                                                        // set by --parallel=<N>
 bool disableSimdOption;                                // onnx-mlir only
@@ -831,13 +831,14 @@ static llvm::cl::opt<int64_t, true> parallelForkCostOpt("parallel-fork-cost",
     llvm::cl::location(parallelForkCost), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
-static llvm::cl::opt<bool, true> parallelMustRepayForkOpt(
-    "parallel-must-repay-fork",
+static llvm::cl::opt<bool, true> parallelForkTestStaticOpt(
+    "parallel-fork-test-static",
     llvm::cl::desc(
-        "Honor the sites that require every parallel region entry to repay\n"
-        "its fork cost even with a known entry count (default=true). Set to\n"
-        "false to compare against the placement without that test."),
-    llvm::cl::location(parallelMustRepayFork), llvm::cl::init(true),
+        "Require every parallel region entry to repay its fork cost, even\n"
+        "with a known entry count, at sites that estimate their work\n"
+        "(default=true). Set to false to compare against the placement\n"
+        "without that test."),
+    llvm::cl::location(parallelForkTestStatic), llvm::cl::init(true),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
 static llvm::cl::opt<bool, true> disableSimdOptionOpt("disable-simd",

@@ -416,13 +416,13 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
         //
         // bodyCost 30: eight plan loads (four indices, four weights), four
         // pixel gathers, a weighted sum and a store, ~21; zeros padding adds a
-        // mask load and the mask tests, ~34. The region
-        // is entered once per batch, a loop the plan does not see, so each
-        // entry must repay its own fork cost (mustRepayFork).
+        // mask load and the mask tests, ~34. The region is entered once per
+        // batch, by the N loop around this nest, which the plan does not see;
+        // with its work declared, each entry must repay its own fork cost.
         KrnlParallelPlan plan(applyLoopDef, enableCollapse,
             /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/3,
             /*collapseLastExclusiveDim=*/3,
-            {.minTripCount = 4, .bodyCost = 30, .mustRepayFork = true});
+            {.minTripCount = 4, .bodyCost = workUnits(30)});
         if (enableParallel) {
           plan.tryCreateParallel(create.krnl, op, "gridsample 2d bilinear opt",
               applyLbs, applyUbs);
@@ -559,7 +559,7 @@ static LogicalResult lowerGridSample2D(ONNXGridSampleOp op,
   int64_t bodyCost = mode == "nearest" ? 30 : (mode == "cubic" ? 350 : 70);
   KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
       /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
-      {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+      {.minTripCount = 4, .bodyCost = workUnits(bodyCost)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 2d", lbs, ubs);
   }
@@ -741,7 +741,7 @@ static LogicalResult lowerGridSample3D(ONNXGridSampleOp op,
   int64_t bodyCost = mode == "nearest" ? 35 : 130;
   KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
       /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
-      {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+      {.minTripCount = 4, .bodyCost = workUnits(bodyCost)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 3d", lbs, ubs);
   }

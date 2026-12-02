@@ -4,7 +4,7 @@
 
 //====-------- ProcessStickData.hpp.inc - Process Stick data --------------===//
 //
-// Copyright 2024-2025 The IBM Research Authors.
+// Copyright 2024-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -96,7 +96,7 @@ void IterateOverStickInputData(const BUILDER &b, mlir::Operation *op,
     // value (z17: ~0.65 measured, loads and stores included). Small tensors are
     // entered once for little work, so the region must repay its fork cost.
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ rank,
-        {.minTripCount = 8, .bodyCost = stickLen, .mustRepayFork = true});
+        {.minTripCount = 8, .bodyCost = workUnits(stickLen)});
     parId = plan.findParallelDim(
         op, "compiler-generated stickify", tiledLbs, tiledUbs);
     if (parId == NO_PAR_FOUND)

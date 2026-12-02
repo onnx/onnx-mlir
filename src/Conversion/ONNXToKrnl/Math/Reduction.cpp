@@ -4,7 +4,7 @@
 
 //===-------------- Reduction.cpp - Lowering Reduction Ops ----------------===//
 //
-// Copyright 2019-2024 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -441,8 +441,7 @@ bool emitFullSIMDReductionFor(ConversionPatternRewriter &rewriter, Location loc,
     // reduction ops (accumulated in registers).
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
         {.minTripCount = 32 * totVL,
-            .bodyCost = estimateWorkPerElement(mix),
-            .mustRepayFork = true});
+            .bodyCost = workUnits(estimateWorkPerElement(mix))});
     if (plan.findParallelDim(op, "simd reduction to one element", {lb}, {ub}) ==
         NO_PAR_FOUND)
       enableParallel = false;

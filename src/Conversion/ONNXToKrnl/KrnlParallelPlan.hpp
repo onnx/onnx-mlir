@@ -28,10 +28,14 @@
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MathExtras.h"
 
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/IndexExpr.hpp"
 
+#include <algorithm>
+#include <cassert>
+#include <limits>
 #include <string>
 
 namespace onnx_mlir {
@@ -49,9 +53,87 @@ static constexpr int64_t NO_PAR_FOUND = -1;
 // collapse-safety claim", so no levels may be collapsed.
 static constexpr int64_t NO_COLLAPSE_CLAIM = -1;
 
-// The two numbers only the call site knows. Kept apart from the plan's bounds:
-// those say *which loop refs*, these say *how much work*. Neither indexes into
-// the loop list.
+// Products of large literal counts can overflow; saturate instead (a saturated
+// value is above any threshold and drives a quotient to 0).
+inline int64_t saturatingMul(int64_t a, int64_t b) {
+  assert(a >= 0 && b >= 0 && "expected non-negative counts");
+  int64_t r;
+  if (llvm::MulOverflow(a, b, r))
+    return std::numeric_limits<int64_t>::max();
+  return r;
+}
+
+// Sums of large literal counts can overflow too; saturate the same way.
+inline int64_t saturatingAdd(int64_t a, int64_t b) {
+  assert(a >= 0 && b >= 0 && "expected non-negative counts");
+  int64_t r;
+  if (llvm::AddOverflow(a, b, r))
+    return std::numeric_limits<int64_t>::max();
+  return r;
+}
+
+enum class AtLeast { NO = 0, MAYBE = 1, YES = 2 };
+
+// A count known only in part: a known lower bound, exact when there are no
+// dynamic factors, and the number of dynamic sizes that may make it larger.
+// Used for trip-count products (widths, entry counts) and for the work of one
+// iteration, where a body may hide a dynamic size the plan's bounds do not
+// show. Every operation is monotonic, so literalProduct stays a lower bound.
+struct TripCountProduct {
+  int64_t literalProduct = 1;
+  int64_t dynSizeCount = 0;
+
+  // Multiply in a literal factor.
+  TripCountProduct &mulLiteral(int64_t factor) {
+    // max(0, ...): a negative literal trip count (ub < lb) is an empty loop,
+    // so 0, not 1.
+    literalProduct =
+        saturatingMul(literalProduct, std::max<int64_t>(0, factor));
+    return *this;
+  }
+
+  // Multiply in a trip count: its literal value, or one more dynamic size,
+  // assumed to be at least minIfDynamic.
+  TripCountProduct &mul(IndexExpr tripCount, int64_t minIfDynamic = 1) {
+    if (tripCount.isLiteral())
+      return mulLiteral(tripCount.getLiteral());
+    ++dynSizeCount;
+    return mulLiteral(minIfDynamic);
+  }
+
+  // Multiply in another partly known count.
+  TripCountProduct &mul(const TripCountProduct &other) {
+    dynSizeCount += other.dynSizeCount;
+    return mulLiteral(other.literalProduct);
+  }
+
+  // Add a known amount (e.g. a per-iteration overhead). A lower bound plus c
+  // is still a lower bound, with or without dynamic factors.
+  TripCountProduct &plusLiteral(int64_t c) {
+    literalProduct = saturatingAdd(literalProduct, std::max<int64_t>(0, c));
+    return *this;
+  }
+
+  // Is the count at least `target`? YES on its literal part alone, MAYBE if
+  // it has a dynamic factor, NO otherwise.
+  AtLeast atLeast(int64_t target) const {
+    if (literalProduct >= target)
+      return AtLeast::YES;
+    return dynSizeCount > 0 ? AtLeast::MAYBE : AtLeast::NO;
+  }
+};
+
+// n work units, known. Chain .mul(count[, minIfDynamic]) for a size the body
+// hides and .plusLiteral(c) for a per-iteration overhead, e.g.
+// workUnits(1).mul(blockLen).plusLiteral(8).
+inline TripCountProduct workUnits(int64_t n) {
+  return TripCountProduct().mulLiteral(n);
+}
+
+// What only the call site knows. Kept apart from the plan's bounds: those say
+// *which loop refs*, these say *how much work*. Neither indexes into the loop
+// list. Sites state facts about their nest; the plan decides what to do with
+// them.
 //
 // Hazard: this and the `exclusiveDims` parameter that follows it at every
 // factory are both constructible from `{someInt}`, so a site passing exclusions
@@ -77,25 +159,31 @@ struct KrnlParallelCost {
   //     50   pow, trigonometry (Sin 48, Pow 62)
   //
   // Add ~10 to 20 per iteration for a call or offset computation that does
-  // not scale with the elements (a memcpy of a small block). For a SIMD op
-  // mix, use estimateWorkPerElement (ONNXToKrnlCommon.hpp).
+  // not scale with the elements (a memcpy of a small block): plusLiteral. For
+  // a SIMD op mix, use estimateWorkPerElement (ONNXToKrnlCommon.hpp). A size
+  // the body hides goes in with mul: if dynamic, it counts as a dynamic size
+  // of the work, and the plan gives it the benefit of the doubt, as it does
+  // for a dynamic size of its own bounds.
   //
   // Read by the collapse growth guard and the index-recovery ratio (is the
   // body big enough to hide an integer divide?) and by the fork-cost test
   // (does one entry do at least forkCost of work?). Under-declaring is the
   // unsafe direction: it stops a group from growing, which can pick an answer
-  // worse than no collapse, and with mustRepayFork it drops regions that
-  // would pay. Any site whose iteration hides a loop, a memcpy or a SIMD span
-  // must set it. It cannot be inferred: the body is not built yet.
-  int64_t bodyCost = 1;
-
-  // Require every region entry to repay its fork cost (work per thread per
-  // entry >= forkCost), even with a known entry count. By default only a
-  // region under a dynamic loop must; a static one is capped by maxForkCount
-  // instead. Opt in where one entry may do less work than a fork costs, with
-  // an honest bodyCost. On z17 at 4 threads, a loop of bodyCost 1 then needs
-  // ~10,800 iterations, the measured break-even of a streamed copy.
-  bool mustRepayFork = false;
+  // worse than no collapse, and it drops regions that would pay. Any site
+  // whose iteration hides a loop, a memcpy or a SIMD span must set it. It
+  // cannot be inferred: the body is not built yet.
+  //
+  // Left at its default, the site has not estimated its work: at least 1
+  // unit, the rest unknown (one dynamic factor). A region entered a known
+  // number of times then skips the per-entry fork test; once declared, each
+  // entry must repay its fork cost (work per thread per entry >= forkCost).
+  // On z17 at 4 threads, a loop of bodyCost 1 then needs ~10,800 iterations,
+  // the measured break-even of a streamed copy.
+  //
+  // This also covers a region entered repeatedly by a loop around the nest
+  // that the site does not hand over: with its work declared, each entry must
+  // repay its fork cost, however many entries there are.
+  TripCountProduct bodyCost = {.literalProduct = 1, .dynSizeCount = 1};
 };
 
 // What the decision procedure concluded: no parallelism, one level, or a group
@@ -138,11 +226,8 @@ public:
   //
   // `cost` has no default here while the factories below keep theirs. At a
   // noCollapse or noLoopRefs site, bodyCost is read only by the fork-cost
-  // test: always with mustRepayFork, otherwise only when the
-  // single-level search lands under a dynamic loop, which needs
-  // parFirstInclusiveDim > 0 or an excluded dynamic level (no current site has
-  // either). At a collapse-eligible site it is always read,
-  // and its default can produce an answer worse than no collapse (see
+  // test. At a collapse-eligible site it is always read, and leaving it
+  // unestimated can produce an answer worse than no collapse (see
   // KrnlParallelCost). Write it with designated initializers, as the collapse
   // sites do; that also makes a stray `{someInt}` in this slot visible.
   KrnlParallelPlan(mlir::ValueRange loopDef, bool enableCollapse,

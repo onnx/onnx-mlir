@@ -4,7 +4,7 @@
 
 //===--------------- ScatterND.cpp - Lowering ScatterND Op ----------------===//
 //
-// Copyright 2022-2023 The IBM Research Authors.
+// Copyright 2022-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -106,13 +106,12 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     // depth, is the static last dimension of 'indices' (asserted below).
     bool parallelizable = (reduction == "none");
     int64_t indexDepthForCost = indicesType.getShape()[indicesRank - 1];
-    int64_t bodyCost = ShapedType::isDynamic(indexDepthForCost)
-                           ? 10
-                           : std::max<int64_t>(10, 2 + 3 * indexDepthForCost);
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/updatesRank,
         /*collapseLastExclusiveDim=*/updatesRank,
-        {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+        {.minTripCount = 4,
+            .bodyCost =
+                workUnits(std::max<int64_t>(10, 2 + 3 * indexDepthForCost))});
     if (enableParallel && parallelizable)
       plan.tryCreateParallel(create.krnl, op, "scatterND", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

@@ -4,7 +4,7 @@
 
 //===---------------- Elementwise.cpp - Elementwise Ops -------------------===//
 //
-// Copyright 2019-2025 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -1583,9 +1583,8 @@ static LogicalResult getPartiallyFlattenedSimdCode(
   //
   // bodyCost: one outer iteration runs the whole flattened SIMD loop, its
   // trip count times one element's work (the op mix). When the trip count is
-  // dynamic, assume one vector: the least the loop does, so a group is never
-  // grown on the strength of a guess; that dynamic size is invisible to the
-  // decision, so only a literal one opts in to the fork-cost test.
+  // dynamic, assume at least one vector, and record the dynamic size so the
+  // fork-cost test gives it the benefit of the doubt.
   GenOpMix mix = getGenOpMix<OP_TYPE>(outputElementType, op);
   int64_t workPerElement = estimateWorkPerElement(mix);
   int64_t parLevels = std::min(outerLoopRank, (int64_t)2);
@@ -1593,9 +1592,7 @@ static LogicalResult getPartiallyFlattenedSimdCode(
       /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
       /*collapseLastExclusiveDim=*/parLevels,
       {.minTripCount = 4,
-          .bodyCost =
-              (simdUb.isLiteral() ? simdUb.getLiteral() : VL) * workPerElement,
-          .mustRepayFork = simdUb.isLiteral()});
+          .bodyCost = workUnits(workPerElement).mul(simdUb, /*minIfDyn=*/VL)});
   if (enableParallel) {
     // Prefer an outer loop whenever there is one, including a single outer
     // loop (e.g. [1, S] - [S, 1] -> [S, S], where only the innermost dim
@@ -1618,9 +1615,7 @@ static LogicalResult getPartiallyFlattenedSimdCode(
       // from the op mix.
       auto simdPlan = KrnlParallelPlan::noLoopRefs(/*first*/ 0,
           /*last excl*/ 1,
-          {.minTripCount = VL * 32,
-              .bodyCost = workPerElement,
-              .mustRepayFork = true});
+          {.minTripCount = VL * 32, .bodyCost = workUnits(workPerElement)});
       if (simdPlan.findParallelDim(op,
               "inner-loop of elementwise simd partially flattened", {zero},
               {simdUb}) != NO_PAR_FOUND)
@@ -2260,7 +2255,7 @@ struct ONNXElementwiseUnaryOpLowering
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4, .bodyCost = workUnits(scalarWork)});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise unary not simdized", lbs, ubs);
@@ -2456,7 +2451,7 @@ struct ONNXElementwiseBinaryOpLowering
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4, .bodyCost = workUnits(scalarWork)});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise binary not simdized", lbs, ubs);
@@ -2645,7 +2640,7 @@ struct ONNXElementwiseVariadicOpLowering
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4, .bodyCost = workUnits(scalarWork)});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise variable not simdized", lbs, ubs);
@@ -2773,7 +2768,7 @@ struct ONNXWhereOpLowering : public ConversionPattern {
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = 1, .mustRepayFork = true});
+          {.minTripCount = 4, .bodyCost = workUnits(1)});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "where op not simdized", lbs, ubs);

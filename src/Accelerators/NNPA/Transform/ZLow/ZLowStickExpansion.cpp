@@ -4,7 +4,7 @@
 
 //===--- ZLowStickExpansion.cpp - ZLow Stick/Unstick Expansion Patterns ---===//
 //
-// Copyright 2024-2025 The IBM Research Authors.
+// Copyright 2024-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -316,8 +316,7 @@ public:
     // and stores included). Small tensors are entered once for little work,
     // so the region must repay its fork cost.
     auto plan = KrnlParallelPlan::noCollapse(loopDefs, /*first*/ 0,
-        /*last excl*/ rank,
-        {.minTripCount = 8, .bodyCost = 64, .mustRepayFork = true});
+        /*last excl*/ rank, {.minTripCount = 8, .bodyCost = workUnits(64)});
     if (enableParallel) {
       // TODO: may want to check if ub of rank makes sense here.
       plan.tryCreateParallel(

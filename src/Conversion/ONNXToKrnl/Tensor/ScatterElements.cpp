@@ -4,7 +4,7 @@
 
 //===--------- ScatterElements.cpp - Lowering ScatterElements Op ----------===//
 //
-// Copyright 2022-2023 The IBM Research Authors.
+// Copyright 2022-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -114,8 +114,7 @@ struct ONNXScatterElementsOpLowering
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/updatesRank,
         /*collapseLastExclusiveDim=*/updatesRank,
-        {.minTripCount = 4, .bodyCost = 10, .mustRepayFork = true},
-        exclusiveDims);
+        {.minTripCount = 4, .bodyCost = workUnits(10)}, exclusiveDims);
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "scatterElements", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

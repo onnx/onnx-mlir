@@ -49,8 +49,8 @@
 //   STEP 0   no collapse possible (decideNoCollapsePossible): the outermost
 //            parallelizable level whose trip count is dynamic or at least the
 //            site's minimum; under a dynamic loop (or always, if the site
-//            opts in), it must repay its fork cost (no maxForkCount cap, so
-//            these sites stay unchanged).
+//            estimated its work), it must repay its fork cost (no
+//            maxForkCount cap, so these sites stay unchanged).
 //   STEP 1   a balanced single level (findBalancedSingleLevel): a literal,
 //            balanced level under a small static prefix.
 //   STEP 2a  build candidate groups (buildCandidateGroups, growCandidateGroup):
@@ -72,9 +72,9 @@
 // capped: at most maxForkCount entries, so at most maxForkCount x forkCost,
 // even if one entry does little work. With an unknown one (a dynamic prefix),
 // nothing caps the count, so each entry must repay its own cost: work per
-// thread per entry at least forkCost (repaysForkCost). A site may opt in to
-// that test with a static prefix too (KrnlParallelCost::mustRepayFork),
-// on top of the maxForkCount cap.
+// thread per entry at least forkCost (repaysForkCost). A site that estimates
+// its work (KrnlParallelCost::bodyCost) gets that test with a static prefix
+// too, on top of the maxForkCount cap.
 //
 // STEP 0 is chosen by the frame when the site makes no collapse claim or no two
 // adjacent levels are collapsible; otherwise decideWithPossibleCollapse runs
@@ -104,49 +104,18 @@ namespace onnx_mlir {
 //===----------------------------------------------------------------------===//
 // Helpers.
 
-// Products of large literal trip counts can overflow; saturate instead (a
-// saturated value is above any threshold and drives a quotient to 0).
-static int64_t saturatingMul(int64_t a, int64_t b) {
-  assert(a >= 0 && b >= 0 && "expected non-negative trip counts");
-  int64_t r;
-  if (llvm::MulOverflow(a, b, r))
-    return std::numeric_limits<int64_t>::max();
-  return r;
+#ifndef NDEBUG
+// Debug print of a partly known count: "8", "8 x dyn", "8 x dyn^2".
+static llvm::raw_ostream &operator<<(
+    llvm::raw_ostream &os, const TripCountProduct &p) {
+  os << p.literalProduct;
+  if (p.dynSizeCount == 1)
+    os << " x dyn";
+  else if (p.dynSizeCount > 1)
+    os << " x dyn^" << p.dynSizeCount;
+  return os;
 }
-
-namespace {
-enum class AtLeast { NO = 0, MAYBE = 1, YES = 2 };
-
-// A product of trip counts: the product of its literal factors, and the number
-// of dynamic ones.
-struct TripCountProduct {
-  int64_t literalProduct = 1;
-  int64_t dynSizeCount = 0;
-
-  // Multiply in a literal factor. A negative one (a trip count with ub < lb) is
-  // an empty loop: factor 0.
-  TripCountProduct &mulLiteral(int64_t factor) {
-    literalProduct =
-        saturatingMul(literalProduct, std::max<int64_t>(0, factor));
-    return *this;
-  }
-  // Multiply in a trip count: its literal value, or one more dynamic size.
-  TripCountProduct &mul(IndexExpr tripCount) {
-    if (tripCount.isLiteral())
-      return mulLiteral(tripCount.getLiteral());
-    ++dynSizeCount;
-    return *this;
-  }
-
-  // Is the product at least `target`? YES on its literal part alone, MAYBE if
-  // it has a dynamic factor, NO otherwise.
-  AtLeast atLeast(int64_t target) const {
-    if (literalProduct >= target)
-      return AtLeast::YES;
-    return dynSizeCount > 0 ? AtLeast::MAYBE : AtLeast::NO;
-  }
-};
-} // namespace
+#endif
 
 // Does a width P keep T threads busy? The slowest thread runs ceil(P/T)
 // iterations; it splits evenly when that is at most 25% above the average P/T.
@@ -236,7 +205,7 @@ struct ParallelNestDesc {
   // w: work of one parallel iteration of a region ending at `end` (inner trip
   // counts x bodyCost).
   TripCountProduct workPerIteration(int64_t end) const {
-    return width(end, rank()).mulLiteral(cost.bodyCost);
+    return width(end, rank()).mul(cost.bodyCost);
   }
 
   // May the level carry a region by itself? In the search window and not
@@ -329,24 +298,29 @@ static bool repaysForkCost(
   return workPerThreadPerEntry(desc, first, end) >= desc.tune.forkCost;
 }
 
-// The per-entry half of the fork-overhead rule, as this site requires it.
-// Under a dynamic loop, each entry must repay its fork cost. With a static
-// prefix, only if the site opts in (mustRepayFork), and then a dynamic
-// size in or below the region gets the benefit of the doubt: it may be large,
-// as in STEP 0's search, and treating it as 1 would drop every dynamic shape.
+// The per-entry half of the fork-overhead rule. Under a dynamic loop, each
+// entry must repay its fork cost. With a static prefix, so must each entry of
+// a site that estimated its work, except that a dynamic size in or below the
+// region (including one the body hides, a dynamic factor of bodyCost) gets the
+// benefit of the doubt: it may be large, as in STEP 0's search, and treating
+// it as 1 would drop every dynamic shape. A site that did not estimate its
+// work has a dynamic factor by default, so it is never tested here.
 static bool meetsPerEntryForkRule(
     const ParallelNestDesc &desc, int64_t first, int64_t end) {
   if (desc.isUnderDynamicLoop(first))
     return repaysForkCost(desc, first, end);
-  if (!desc.cost.mustRepayFork || !desc.tune.honorMustRepayFork)
+  // Not a target property: an off switch (--parallel-fork-test-static=false)
+  // to compare against the placement without this test, from the same build.
+  if (!parallelForkTestStatic)
     return true;
-  return desc.width(first, desc.rank()).dynSizeCount > 0 ||
+  // workPerIteration(first): every level from `first` down, times bodyCost.
+  return desc.workPerIteration(first).dynSizeCount > 0 ||
          repaysForkCost(desc, first, end);
 }
 
 // Is the total fork/join overhead of a region over [first, end) bounded? With
 // a known entry count, by capping it at maxForkCount; with an unknown one, by
-// having each entry repay its own fork cost; with mustRepayFork, both.
+// having each entry repay its own fork cost; with an estimated bodyCost, both.
 // (See "Fork overhead" at the top.)
 static bool forkOverheadIsBounded(
     const ParallelNestDesc &desc, int64_t first, int64_t end) {
@@ -396,7 +370,8 @@ static KrnlParallelDecision decideNoCollapsePossible(
                << ": does not repay the fork cost"
                << (desc.isUnderDynamicLoop(level) ? " under a dynamic loop"
                                                   : "")
-               << "\n");
+               << " (entries " << desc.entries(level) << ", w "
+               << desc.workPerIteration(level + 1) << ")\n");
     return {};
   }
   return KrnlParallelDecision(level);
@@ -404,7 +379,8 @@ static KrnlParallelDecision decideNoCollapsePossible(
 
 // STEP 1: a balanced single level: parallelizable, with a literal trip count,
 // under a static prefix and with its fork overhead bounded (at most
-// maxForkCount entries; each repaying its fork cost if the site opts in).
+// maxForkCount entries; each repaying its fork cost if the site estimated its
+// work).
 // Dynamic sizes are left to STEP 2. Collapsibility is not needed: nothing is
 // collapsed.
 static std::optional<KrnlParallelDecision> findBalancedSingleLevel(
@@ -421,8 +397,8 @@ static std::optional<KrnlParallelDecision> findBalancedSingleLevel(
     LLVM_DEBUG(llvm::dbgs()
                << "STEP 1: level " << level << ", trip count "
                << desc.tripCount(level).getLiteral() << ", balanced on "
-               << desc.threads() << " threads, entered "
-               << entries.literalProduct << " times\n");
+               << desc.threads() << " threads, entered " << entries
+               << " times, w " << desc.workPerIteration(level + 1) << "\n");
     return KrnlParallelDecision(level);
   }
   return std::nullopt;
@@ -546,9 +522,10 @@ static void printCandidateMetrics(
           : "  -> dropped: does not repay the fork cost";
   llvm::dbgs() << "  candidate [" << m.group.first << ", " << m.group.end
                << "): verdict " << verdictName[static_cast<int>(m.verdict)]
-               << (m.underDynamicLoop ? ", under dynamic loop" : "") << ", w "
-               << m.w << ", work/thread/entry " << m.workPerThreadPerEntry
-               << ", recovery " << m.recoveryCycles
+               << (m.underDynamicLoop ? ", under dynamic loop" : "")
+               << ", entries " << desc.entries(m.group.first) << ", w "
+               << desc.workPerIteration(m.group.end) << ", work/thread/entry "
+               << m.workPerThreadPerEntry << ", recovery " << m.recoveryCycles
                << " cyc = " << m.recoveryPercentOfWork
                << "% of w, dynamic sizes " << m.dynSizeCount
                << (kept ? "" : dropped) << "\n";
@@ -595,6 +572,8 @@ KrnlParallelDecision decideKrnlParallel(ArrayRef<IndexExpr> lbs,
     int64_t collapseLastExclusiveDim, KrnlParallelCost cost) {
   ParallelNestDesc desc(lbs, ubs, parFirstInclusiveDim, parLastExclusiveDim,
       exclusiveDims, collapseLastExclusiveDim, cost);
+  LLVM_DEBUG(llvm::dbgs() << "parallel plan: minTripCount " << cost.minTripCount
+                          << ", bodyCost " << cost.bodyCost << "\n");
   // STEP 0 when no collapse is claimed or possible (collapse needs two adjacent
   // collapsible levels; also keeps such sites unchanged), else the
   // collapse-possible path.

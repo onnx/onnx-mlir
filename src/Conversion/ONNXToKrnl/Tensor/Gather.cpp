@@ -4,7 +4,7 @@
 
 //===---------------- Gather.cpp - Lowering Gather Op ---------------------===//
 //
-// Copyright 2020-2024 The IBM Research Authors.
+// Copyright 2020-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -123,7 +123,7 @@ struct ONNXGatherOpLowering : public OpConversionPattern<ONNXGatherOp> {
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/outputRank,
         /*collapseLastExclusiveDim=*/outputRank,
-        {.minTripCount = 4, .bodyCost = 10, .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(10)});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "gather", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
@@ -250,9 +250,7 @@ private:
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/outerRank,
         /*collapseLastExclusiveDim=*/outerRank,
-        {.minTripCount = 4,
-            .bodyCost = K.getLiteral() + 20,
-            .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(K.getLiteral() + 20)});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "gather rows", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

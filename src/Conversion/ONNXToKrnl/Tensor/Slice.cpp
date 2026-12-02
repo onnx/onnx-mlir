@@ -66,7 +66,7 @@ struct ONNXSliceOpLowering : public OpConversionPattern<ONNXSliceOp> {
     // store, not vectorized (z17: ~1.7 per element measured).
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/2, /*collapseLastExclusiveDim=*/2,
-        {.minTripCount = 4, .bodyCost = 2, .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(2)});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "slice", lbs, ubs);
 

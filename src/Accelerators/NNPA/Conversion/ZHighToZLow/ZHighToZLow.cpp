@@ -2287,7 +2287,7 @@ struct ZHighToZLowDataConversionLowering
       // z17, near the measured break-even of the unstick). That test, not the
       // 1024 floor, decides for a static size; a dynamic one stays parallel.
       auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
-          {.minTripCount = 1024, .bodyCost = 1, .mustRepayFork = true});
+          {.minTripCount = 1024, .bodyCost = workUnits(1)});
       if (plan.findParallelDim(op, "dlf16-f32 conversion fully parallelized",
               lbs, flattenedOutputDims) != NO_PAR_FOUND)
         useParallel = true;
@@ -2460,8 +2460,7 @@ struct ZHighToZLowExtendedLayoutTransformLowering
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
         /*collapseLastExclusiveDim=*/parLevels,
         {.minTripCount = 4,
-            .bodyCost = workPerValue * innerTile + 16,
-            .mustRepayFork = true});
+            .bodyCost = workUnits(workPerValue * innerTile + 16)});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
@@ -2725,8 +2724,7 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
         /*collapseLastExclusiveDim=*/parLevels,
         {.minTripCount = 4,
-            .bodyCost = workPerValue * innerTile + 16,
-            .mustRepayFork = true});
+            .bodyCost = workUnits(workPerValue * innerTile + 16)});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
@@ -3000,7 +2998,7 @@ struct ZHighToZLowFusedExpandMulStickLowering
         /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/std::min(loopRank - 1, (int64_t)2),
         /*collapseLastExclusiveDim=*/loopRank - 1,
-        {.minTripCount = 4, .bodyCost = 1000, .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(1000)});
 
     // USS list: 1 read (input) + N writes (same output tensor/alloc, N
     // distinct instances so each can carry its own beforeStickLoop offset).
@@ -3418,11 +3416,18 @@ struct ZHighToZLowFusedConcatExpandStickLowering
       // bounds handed over*, i.e. one iteration of outer level A-1, and that
       // is both operand loops in full: seq times 128/64 tiles times a
       // 64-element convert fanned out to N stick writes. Far past the "whole
-      // tile" digit, so 1000 is the honest floor rather than an estimate.
+      // tile" digit, so 1000 is the honest floor rather than an estimate:
+      // N writes per element of dims [A, R), at least 1000, and a dynamic
+      // size there (seq) gets the benefit of the doubt.
+      TripCountProduct bodyCost = workUnits(N);
+      for (int64_t d = A; d < R; ++d)
+        bodyCost.mul(concatDims[d]);
+      bodyCost.literalProduct =
+          std::max<int64_t>(bodyCost.literalProduct, 1000);
       KrnlParallelPlan plan(outerLoopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/maxId,
           /*collapseLastExclusiveDim=*/maxId,
-          {.minTripCount = 4, .bodyCost = 1000});
+          {.minTripCount = 4, .bodyCost = bodyCost});
       if (enableParallel) {
         plan.tryCreateParallel(create.krnl, op,
             "concat-expand-stick fused outer loop", outerLbs, outerUbs);
@@ -3607,7 +3612,7 @@ struct ZHighToZLowFusedUnstickSplitHeadsLowering
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/3,
-        {.minTripCount = 4, .bodyCost = stickLen * N, .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(stickLen * N)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "unstick-split-heads fused loop", lbs, ubs);
@@ -3799,7 +3804,7 @@ struct ZHighToZLowFusedMulAddStickLowering
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/R,
-        {.minTripCount = 4, .bodyCost = 6 * tile, .mustRepayFork = true});
+        {.minTripCount = 4, .bodyCost = workUnits(6 * tile)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "mul-add-stick fused loop", lbs, ubs);

@@ -1,12 +1,14 @@
 // RUN: onnx-mlir-opt -O3 --march=z17 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
-// RUN: onnx-mlir-opt -O3 --march=z17 --parallel-must-repay-fork=false --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s --check-prefix=OFF
-// GROUND-ALL: -c="-O3 --parallel" -r="--parallel-must-repay-fork=false"
+// RUN: onnx-mlir-opt -O3 --march=z17 --parallel-fork-test-static=false --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s --check-prefix=OFF
+// RUN: onnx-mlir-opt -O3 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s --check-prefix=GEN
+// GROUND-ALL: -c="-O3 --parallel" -r="--parallel-fork-test-static=false"
 
-// The per-entry fork-cost test at a site that opts in (mustRepayFork):
+// The per-entry fork-cost test at a site that estimates its work (bodyCost):
 // a full SIMD reduction to one element, entered once. On z17 (forkCost 2,700,
 // 4 threads, bodyCost 2 for ReduceSum: a load and an add per element) a static
 // size needs about 5,400 elements to repay one fork. With the test off, the
-// trip-count floor alone decides, and every case below is parallel.
+// trip-count floor alone decides, and every case below is parallel. The GEN
+// run uses the generic target (forkCost 4,000), for the cases that check it.
 
 // -----
 
@@ -53,4 +55,64 @@ func.func @test_fork_cost_dynamic(%arg0 : tensor<?x64xf32>) -> tensor<f32> {
 // CHECK:          krnl.parallel
 // OFF-LABEL:    func.func @test_fork_cost_dynamic
 // OFF:            krnl.parallel
+}
+
+// -----
+
+// Elementwise, partially flattened: the outer loop (64 rows) is the region and
+// each row runs a SIMD span the plan's bounds do not show. Its length is
+// dynamic, so bodyCost carries a dynamic factor (at least one vector) and the
+// region gets the benefit of the doubt: parallel. On the generic target (no
+// SIMD), the scalar nest shows the dynamic size directly: parallel too.
+// GROUND-THIS: --shape-info=0:64x16
+func.func @test_fork_cost_elementwise_dyn_simd(%arg0 : tensor<64x?xf32>, %arg1 : tensor<64x1xf32>) -> tensor<64x?xf32> {
+  %0 = "onnx.Add"(%arg0, %arg1) : (tensor<64x?xf32>, tensor<64x1xf32>) -> tensor<64x?xf32>
+  return %0 : tensor<64x?xf32>
+
+// CHECK-LABEL:  func.func @test_fork_cost_elementwise_dyn_simd
+// CHECK:          krnl.parallel
+// OFF-LABEL:    func.func @test_fork_cost_elementwise_dyn_simd
+// OFF:            krnl.parallel
+// GEN-LABEL:    func.func @test_fork_cost_elementwise_dyn_simd
+// GEN:            krnl.parallel
+}
+
+// -----
+
+// The same op with a static span of 16: 64 rows of 16 elements, 256 units of
+// work per thread, below the fork cost (2,700 on z17, 4,000 generic), so the
+// op stays sequential. With the test off, it is parallel.
+// GROUND-THIS:
+func.func @test_fork_cost_elementwise_small_static(%arg0 : tensor<64x16xf32>, %arg1 : tensor<64x1xf32>) -> tensor<64x16xf32> {
+  %0 = "onnx.Add"(%arg0, %arg1) : (tensor<64x16xf32>, tensor<64x1xf32>) -> tensor<64x16xf32>
+  return %0 : tensor<64x16xf32>
+
+// CHECK-LABEL:  func.func @test_fork_cost_elementwise_small_static
+// CHECK-NOT:      krnl.parallel
+// CHECK:          return
+// OFF-LABEL:    func.func @test_fork_cost_elementwise_small_static
+// OFF:            krnl.parallel
+// GEN-LABEL:    func.func @test_fork_cost_elementwise_small_static
+// GEN-NOT:        krnl.parallel
+// GEN:            return
+}
+
+// -----
+
+// TensorScatter on a small static shape: it declares its work (bodyCost 1 per
+// element), so its region must repay the fork cost; at 2 x 4 x 3 x 16 updates
+// it does not, and the op stays sequential. With the test off, it is parallel.
+// GROUND-THIS:
+func.func @test_fork_cost_tensor_scatter_small_static(%arg0: tensor<2x4x8x16xf32>, %arg1: tensor<2x4x3x16xf32>, %arg2: tensor<2xi64>) -> tensor<2x4x8x16xf32> {
+  %0 = "onnx.TensorScatter"(%arg0, %arg1, %arg2) {axis = 2 : si64, mode = "linear"} : (tensor<2x4x8x16xf32>, tensor<2x4x3x16xf32>, tensor<2xi64>) -> tensor<2x4x8x16xf32>
+  return %0 : tensor<2x4x8x16xf32>
+
+// CHECK-LABEL:  func.func @test_fork_cost_tensor_scatter_small_static
+// CHECK-NOT:      krnl.parallel
+// CHECK:          return
+// OFF-LABEL:    func.func @test_fork_cost_tensor_scatter_small_static
+// OFF:            krnl.parallel
+// GEN-LABEL:    func.func @test_fork_cost_tensor_scatter_small_static
+// GEN-NOT:        krnl.parallel
+// GEN:            return
 }

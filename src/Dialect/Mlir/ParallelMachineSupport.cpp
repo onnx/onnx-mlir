@@ -59,7 +59,6 @@ namespace onnx_mlir {
     tuning.forkCost = parallelForkCost;
   if (parallelExpectedThreads > 0)
     tuning.expectedThreads = parallelExpectedThreads;
-  tuning.honorMustRepayFork = parallelMustRepayFork;
   assert(tuning.expectedThreads > 0 && "expected a positive thread count");
   globalParallelMachineSupport->tuning = tuning;
 
@@ -70,9 +69,8 @@ namespace onnx_mlir {
                           << tuning.minAmortWork << ", maxForkCount "
                           << tuning.maxForkCount << ", forkCost "
                           << tuning.forkCost << ", expectedThreads "
-                          << tuning.expectedThreads << ", mustRepayFork "
-                          << (tuning.honorMustRepayFork ? "on" : "off")
-                          << "\n");
+                          << tuning.expectedThreads << ", fork-test-static "
+                          << (parallelForkTestStatic ? "on" : "off") << "\n");
 }
 
 /*static*/ void ParallelMachineSupport::clearGlobalParallelMachineSupport() {
