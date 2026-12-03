@@ -1590,8 +1590,9 @@ void getRewriteONNXForZHighDynamicallyLegal(mlir::ConversionTarget *target,
         // AttentionOp can be simply lowered to onnx ops, to different
         // optimized implementation. Keep it as is if it is suitable for
         // zhigh.SDPA3D, which is created in ONNXToZHigh. Otherwise, lower it
-        // to onnx ops.
-        return isSuitableForZDNN<ONNXAttentionOp>(op, dimAnalysis);
+        // to onnx ops. Reasons are reported by ONNXToZHigh, not here, to
+        // avoid duplicates.
+        return isAttentionSuitableForSDPA3D(op, dimAnalysis, /*report=*/false);
       });
 }
 

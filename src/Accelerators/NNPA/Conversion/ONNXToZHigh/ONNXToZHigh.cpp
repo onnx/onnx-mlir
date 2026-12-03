@@ -1506,9 +1506,10 @@ public:
 /// isSuitableForZDNN<ONNXAttentionOp>.
 ///
 /// Q: [B, H, SQ, D], K: [B, H, S, D], V: [B, H, S, DV], and the mask is
-/// [B, H, SQ, S] or [B, 1, SQ, S]. The first two dimensions of the inputs are
-/// collapsed to get 3D tensors, which are stickified with the 3DS layout. The
-/// result is unstickified and its first dimension is unfolded to B and H.
+/// [B, H, SQ, S], [B, 1, SQ, S] or [1, 1, SQ, S]. Q is multiplied by the scale
+/// since zhigh.SDPA3D does not scale. The first two dimensions of the inputs
+/// are collapsed to get 3D tensors, which are stickified with the 3DS layout.
+/// The result is unstickified and its first dimension is unfolded to B and H.
 class replaceONNXAttentionPattern : public OpRewritePattern<ONNXAttentionOp> {
 public:
   using OpRewritePattern<ONNXAttentionOp>::OpRewritePattern;
@@ -1523,6 +1524,15 @@ public:
     Value V = attnOp.getV();
     Value mask = attnOp.getAttnMask();
 
+    // (scale * Q) * K^T = scale * (Q * K^T).
+    float scale;
+    bool hasScale = getAttentionScale(attnOp, scale);
+    assert(hasScale && "Legality check ensures that the scale is known");
+    (void)hasScale;
+    Value scaledQ = Q;
+    if (scale != 1.0f)
+      scaledQ = create.onnx.mul(Q, create.onnx.constantFloat32({scale}));
+
     // The hardware transposes K only on NNPA level M15 or newer. Otherwise, K
     // is transposed explicitly: [B, H, S, D] -> [B, H, D, S].
     bool hwTransposeK = isCompatibleWithNNPALevel(NNPALevel::M15);
@@ -1535,7 +1545,7 @@ public:
       Value val3D = create.onnx.reshapeToNDim(val, 3, /*collapseMostSig*/ true);
       return ZHighStickOp::create(rewriter, loc, val3D, layout);
     };
-    Value stickQ = collapseAndStick(Q);
+    Value stickQ = collapseAndStick(scaledQ);
     Value stickK = collapseAndStick(K);
     Value stickV = collapseAndStick(V);
     Value stickMask = collapseAndStick(mask);

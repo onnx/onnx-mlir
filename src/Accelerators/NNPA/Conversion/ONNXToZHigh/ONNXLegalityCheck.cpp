@@ -1648,42 +1648,55 @@ bool isSuitableForZDNN<ONNXDequantizeLinearOp>(
   return false;
 }
 
-/// Check legality for ONNXAttentionOp.
-/// An attention op is suitable for zDNN when it can be lowered to zhigh.SDPA3D:
-/// Y = Softmax(Q * K^T + Mask) * V without scaling, softcap, causal mask and
-/// KV cache. Q: [B, H, SQ, D], K: [B, H, S, D], V: [B, H, S, DV], and Mask:
-/// [B, H, SQ, S] or [B, 1, SQ, S].
-template <>
-bool isSuitableForZDNN<ONNXAttentionOp>(
-    ONNXAttentionOp op, const DimAnalysis *dimAnalysis) {
+bool getAttentionScale(ONNXAttentionOp op, float &scale) {
+  if (std::optional<APFloat> scaleAttr = op.getScale()) {
+    scale = scaleAttr->convertToFloat();
+    return true;
+  }
+  int64_t headSize = getShape(op.getQ().getType())[3];
+  if (ShapedType::isDynamic(headSize))
+    return false;
+  scale = 1.0f / std::sqrt(static_cast<float>(headSize));
+  return true;
+}
+
+/// An attention op can be lowered to zhigh.SDPA3D when it computes
+/// Y = Softmax(scale * Q * K^T + Mask) * V without softcap, causal mask and KV
+/// cache. Q: [B, H, SQ, D], K: [B, H, S, D], V: [B, H, S, DV], and Mask:
+/// [B, H, SQ, S], [B, 1, SQ, S] or [1, 1, SQ, S].
+bool isAttentionSuitableForSDPA3D(
+    ONNXAttentionOp op, const DimAnalysis *dimAnalysis, bool report) {
   Operation *genericOp = op.getOperation();
-  if (!isCompatibleWithNNPALevel(NNPALevel::M14))
-    return onnxToZHighInCompatibilityReport(genericOp, NNPALevel::M14);
+  auto unsupported = [&](const std::string &message) {
+    if (report)
+      onnxToZHighUnsupportedReport(genericOp, message);
+    return false;
+  };
+  if (!isCompatibleWithNNPALevel(NNPALevel::M14)) {
+    if (report)
+      onnxToZHighInCompatibilityReport(genericOp, NNPALevel::M14);
+    return false;
+  }
 
   // No KV cache.
   if (!isNoneValue(op.getPastKey()) || !isNoneValue(op.getPastValue()) ||
       !isNoneValue(op.getNonpadKvSeqlen()))
-    return onnxToZHighUnsupportedReport(
-        genericOp, "KV cache is not supported.");
+    return unsupported("KV cache is not supported.");
   if (!isNoneValue(op.getPresentKey()) || !isNoneValue(op.getPresentValue()) ||
       !isNoneValue(op.getQkMatmulOutput()))
-    return onnxToZHighUnsupportedReport(
-        genericOp, "Present key/value and qk_matmul_output are not supported.");
+    return unsupported(
+        "Present key/value and qk_matmul_output are not supported.");
 
-  // A mask is required, and no other masking, scaling nor softcap.
+  // A mask is required, and no other masking nor softcap.
   Value mask = op.getAttnMask();
   if (isNoneValue(mask))
-    return onnxToZHighUnsupportedReport(genericOp, "A mask is required.");
+    return unsupported("A mask is required.");
   if (op.getIsCausal() != 0)
-    return onnxToZHighUnsupportedReport(genericOp, "is_causal must be 0.");
+    return unsupported("is_causal must be 0.");
   if (op.getQkMatmulOutputMode() != 0)
-    return onnxToZHighUnsupportedReport(
-        genericOp, "qk_matmul_output_mode must be 0.");
-  if (!op.getScale().has_value() || op.getScale()->convertToFloat() != 1.0f)
-    return onnxToZHighUnsupportedReport(
-        genericOp, "scale must be explicitly 1.0.");
+    return unsupported("qk_matmul_output_mode must be 0.");
   if (op.getSoftcap().convertToFloat() != 0.0f)
-    return onnxToZHighUnsupportedReport(genericOp, "softcap must be 0.0.");
+    return unsupported("softcap must be 0.0.");
 
   // All inputs are ranked 4D tensors of f32.
   Value Q = op.getQ();
@@ -1692,34 +1705,52 @@ bool isSuitableForZDNN<ONNXAttentionOp>(
   for (Value val : {Q, K, V, mask}) {
     auto type = mlir::dyn_cast<RankedTensorType>(val.getType());
     if (!type || type.getRank() != 4)
-      return onnxToZHighUnsupportedReport(
-          genericOp, "Q, K, V and mask must be ranked 4D tensors.");
+      return unsupported("Q, K, V and mask must be ranked 4D tensors.");
     if (!type.getElementType().isF32())
-      return onnxToZHighUnsupportedReport(
-          genericOp, "Q, K, V and mask must be f32 tensors.");
+      return unsupported("Q, K, V and mask must be f32 tensors.");
   }
 
-  // K and V have the same shape, and they are compatible with Q.
-  for (int64_t i = 0; i < 4; ++i)
+  // Q is multiplied by the scale, so the scale must be known at compile time.
+  float scale;
+  if (!getAttentionScale(op, scale))
+    return unsupported("The head size must be static if scale is not given.");
+
+  // K and V have the same batch, heads and sequence length, but V's head size
+  // may differ. K has the same batch, heads and head size as Q.
+  for (int64_t i = 0; i < 3; ++i)
     if (!dimAnalysis->sameDim(K, i, V, i))
-      return onnxToZHighUnsupportedReport(
-          genericOp, "K and V must have the same shape.");
+      return unsupported(
+          "K and V must have the same batch, heads and sequence length.");
   if (!dimAnalysis->sameDim(Q, 0, K, 0) || !dimAnalysis->sameDim(Q, 1, K, 1) ||
       !dimAnalysis->sameDim(Q, 3, K, 3))
-    return onnxToZHighUnsupportedReport(
-        genericOp, "Q and K must have the same batch, heads and head size.");
+    return unsupported(
+        "Q and K must have the same batch, heads and head size.");
 
-  // The mask is either non-broadcasting or broadcasting along the heads.
-  if (!dimAnalysis->sameDim(mask, 0, Q, 0))
-    return onnxToZHighUnsupportedReport(
-        genericOp, "The first dimension of mask and Q must be the same.");
-  bool isBroadcasting = !dimAnalysis->sameDim(mask, 1, Q, 1);
-  if (isBroadcasting && getShape(mask.getType())[1] != 1)
-    return onnxToZHighUnsupportedReport(genericOp,
-        "The second dimension of mask must be the same as Q's or be 1.");
+  // The first dimension of the 3DS tensors is B * H, which is in e4.
+  ArrayRef<int64_t> qShape = getShape(Q.getType());
+  if (!ShapedType::isDynamic(qShape[0]) && !ShapedType::isDynamic(qShape[1]) &&
+      qShape[0] * qShape[1] > NNPAGetMaxForDim(0, 4))
+    return unsupported("B * H exceeds the maximum dimension index size.");
+
+  // When collapsed to 3D, the first dimension of the mask is B * H, B or 1,
+  // which divides B * H as the runtime requires for broadcasting.
+  ArrayRef<int64_t> maskShape = getShape(mask.getType());
+  bool sameBatch = dimAnalysis->sameDim(mask, 0, Q, 0);
+  bool validBatchAndHeads =
+      (maskShape[1] == 1) ? (sameBatch || maskShape[0] == 1)
+                          : (sameBatch && dimAnalysis->sameDim(mask, 1, Q, 1));
+  if (!validBatchAndHeads)
+    return unsupported(
+        "The first two dimensions of mask must be [B, H], [B, 1] or [1, 1].");
   if (!dimAnalysis->sameDim(mask, 2, Q, 2) ||
       !dimAnalysis->sameDim(mask, 3, K, 2))
-    return onnxToZHighUnsupportedReport(
-        genericOp, "The last two dimensions of mask must be [SQ, S].");
+    return unsupported("The last two dimensions of mask must be [SQ, S].");
   return true;
+}
+
+/// Check legality for ONNXAttentionOp.
+template <>
+bool isSuitableForZDNN<ONNXAttentionOp>(
+    ONNXAttentionOp op, const DimAnalysis *dimAnalysis) {
+  return isAttentionSuitableForSDPA3D(op, dimAnalysis, /*report=*/true);
 }

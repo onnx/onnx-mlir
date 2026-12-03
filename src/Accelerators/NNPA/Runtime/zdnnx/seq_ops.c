@@ -733,10 +733,10 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     status = create_2ds_zero_bias(B, SK, &bias1);
   if (status == ZDNN_OK) {
     if (transpose_kt)
-      zdnnx_matmul_transpose_op(
+      status = zdnnx_matmul_transpose_op(
           Q, KT, &bias1, 0, 1, MATMUL_OP_ADDITION, &scores);
     else
-      zdnnx_matmul_op(Q, KT, &bias1, MATMUL_OP_ADDITION, &scores);
+      status = zdnnx_matmul_op(Q, KT, &bias1, MATMUL_OP_ADDITION, &scores);
   }
   free_ztensor(&bias1);
 
@@ -746,7 +746,7 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   if (status == ZDNN_OK) {
     uint32_t BM = zdnnx_get_transformed_dim(mask, E4);
     if (BM == B) {
-      zdnnx_add(&scores, mask, &masked_scores);
+      status = zdnnx_add(&scores, mask, &masked_scores);
     } else {
       // zdnn_add does not broadcast, so add mask entry b / H to each batch
       // element b of scores. Splitting along E4 only gives zero-copy views.
@@ -758,12 +758,12 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
       zdnnx_prepare_split_info(&si_mask, mask, 1, 0, 0, 0, "SDPA3D Basic Mask");
       zdnnx_prepare_split_info(&si_masked_scores, &masked_scores, 1, 0, 0, 0,
           "SDPA3D Basic masked scores");
-      for (uint32_t b = 0; b < B; ++b) {
+      for (uint32_t b = 0; b < B && status == ZDNN_OK; ++b) {
         zdnnx_tile ts, tm, tms;
         zdnnx_set_tile(&si_scores, &ts, NULL, b, 0, 0, 0);
         zdnnx_set_tile(&si_mask, &tm, NULL, b / H, 0, 0, 0);
         zdnnx_set_tile(&si_masked_scores, &tms, NULL, b, 0, 0, 0);
-        zdnnx_add(&ts.data, &tm.data, &tms.data);
+        status = zdnnx_add(&ts.data, &tm.data, &tms.data);
       }
     }
   }
@@ -774,14 +774,14 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     status = create_3ds_ztensor(B, S, SK, &probs, NULL);
 
   if (status == ZDNN_OK)
-    zdnnx_softmax(&masked_scores, NULL, SOFTMAX_ACT_NONE, &probs);
+    status = zdnnx_softmax(&masked_scores, NULL, SOFTMAX_ACT_NONE, &probs);
   free_ztensor(&masked_scores);
 
   // output = probs * V
   if (status == ZDNN_OK)
     status = create_2ds_zero_bias(B, HV, &bias2);
   if (status == ZDNN_OK)
-    zdnnx_matmul_op(&probs, V, &bias2, MATMUL_OP_ADDITION, output);
+    status = zdnnx_matmul_op(&probs, V, &bias2, MATMUL_OP_ADDITION, output);
   free_ztensor(&bias2);
   free_ztensor(&probs);
 
@@ -1155,7 +1155,8 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
       zdnnx_set_tile(&si_out, &tout, NULL, b, 0, 0, 0);
       status = flash_attention(&tq.data, &tkt.data, &tmask.data, &tv.data,
           tile_size, transpose_kt, &tout.data);
-      zdnnx_copy_data_to_full(&tout);
+      if (status == ZDNN_OK)
+        zdnnx_copy_data_to_full(&tout);
       zdnnx_free_tile_buffer(&tq);
       zdnnx_free_tile_buffer(&tkt);
       zdnnx_free_tile_buffer(&tmask);
