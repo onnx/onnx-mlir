@@ -4,7 +4,7 @@
 
 //===-------------------------- seq_ops.c ---------------------------------===//
 //
-// Copyright 2025 The IBM Research Authors.
+// Copyright 2025-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "../OMMemoryCache.h"
 #include "seq_ops.h"
 #include "zdnnx.h"
 #include "zdnnx_ops.h"
@@ -518,7 +519,11 @@ zdnn_status zdnnx_seq_matmul(const zdnn_ztensor *input_a,
 static void *huge_page_malloc_4k(size_t size) {
   if (size == 0)
     return malloc(size);
-  void *ptr = NULL;
+  // Reuse a block freed by an earlier call when the size is in the cached
+  // range. Cached blocks are 4 KB aligned, and 1 MB aligned from 1 MB up.
+  void *ptr = OMCacheTryAlloc(size);
+  if (ptr)
+    return ptr;
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
   if (size >= HUGE_PAGE_SIZE) {
     if (posix_memalign(&ptr, HUGE_PAGE_SIZE, size) == 0) {
@@ -590,11 +595,34 @@ static void broadcast_column_to_tile(
   tile->is_transformed = true;
 }
 
-// Free buffer and heap-allocated descriptors of an intermediate ztensor.
+// Free buffer and heap-allocated descriptors of an intermediate ztensor, then
+// clear it, so that freeing it again (e.g. at the final cleanup, after a
+// failed re-create) does nothing.
 static void free_ztensor(zdnn_ztensor *zt) {
-  free(zt->buffer);
+  // Consistency check of the ztensor (see swap_ztensor_buffers); the free
+  // below does not depend on buffer_size.
+  assert((!zt->buffer ||
+             zt->buffer_size == zdnn_getsize_ztensor(zt->transformed_desc)) &&
+         "ztensor buffer_size does not match its descriptor");
+  // Return the buffer to the cache, which finds it by address; a buffer the
+  // cache does not own is freed. OMCacheFree rather than OMCacheFreeSized:
+  // here the size is not tied to the allocation by construction.
+  OMCacheFree(zt->buffer);
   free(zt->pre_transformed_desc);
   free(zt->transformed_desc);
+  memset(zt, 0, sizeof(*zt));
+}
+
+// Swap the buffers of two intermediate ztensors, each with its buffer_size, so
+// that each ztensor stays self-consistent. The descriptors are not swapped:
+// both ztensors must have the same shape and layout.
+static void swap_ztensor_buffers(zdnn_ztensor *a, zdnn_ztensor *b) {
+  void *buffer = a->buffer;
+  uint64_t bufferSize = a->buffer_size;
+  a->buffer = b->buffer;
+  a->buffer_size = b->buffer_size;
+  b->buffer = buffer;
+  b->buffer_size = bufferSize;
 }
 
 // Helper to create a 3DS ztensor, allocate buffer, and optionally stickify.
@@ -620,6 +648,7 @@ static zdnn_status create_3ds_ztensor(
   if (!zt->buffer) {
     free(pre);
     free(trans);
+    memset(zt, 0, sizeof(*zt)); // Nothing left for free_ztensor.
     return ZDNN_ALLOCATION_FAILURE;
   }
   zt->buffer_size = buf_size;
@@ -653,6 +682,7 @@ static zdnn_status create_2ds_zero_bias(
   if (!zt->buffer) {
     free(pre);
     free(trans);
+    memset(zt, 0, sizeof(*zt)); // Nothing left for free_ztensor.
     return ZDNN_ALLOCATION_FAILURE;
   }
   zt->buffer_size = buf_size;
@@ -679,7 +709,7 @@ static zdnn_status create_2ds_zero_bias(
 // trailing matmul with V. Used for small S and as fallback when
 // ZDNNX_SDPA_3D_BASIC is set.
 static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
-    const zdnn_ztensor *Mask, const zdnn_ztensor *V, bool transpose_kt,
+    const zdnn_ztensor *mask, const zdnn_ztensor *V, bool transpose_kt,
     zdnn_ztensor *output) {
 #ifdef ZDNNX_DEBUG
   printf("[SDPA3D Basic, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
@@ -694,7 +724,8 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
                              : zdnnx_get_transformed_dim(KT, E1);
   uint32_t HV = zdnnx_get_transformed_dim(V, E1);
 
-  zdnn_ztensor scores = {0}, probs = {0}, bias1 = {0}, bias2 = {0};
+  zdnn_ztensor scores = {0}, masked_scores = {0}, probs = {0}, bias1 = {0},
+               bias2 = {0};
 
   // scores = Q * KT (or Q * K when transpose_kt)
   status = create_3ds_ztensor(B, S, SK, &scores, NULL);
@@ -709,36 +740,42 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   }
   free_ztensor(&bias1);
 
-  // scores = scores + Mask
+  // masked_scores = scores + mask
+  if (status == ZDNN_OK)
+    status = create_3ds_ztensor(B, S, SK, &masked_scores, NULL);
   if (status == ZDNN_OK) {
-    uint32_t BM = zdnnx_get_transformed_dim(Mask, E4);
+    uint32_t BM = zdnnx_get_transformed_dim(mask, E4);
     if (BM == B) {
-      zdnnx_add(&scores, Mask, &scores);
+      zdnnx_add(&scores, mask, &masked_scores);
     } else {
       // zdnn_add does not broadcast, so add mask entry b / H to each batch
       // element b of scores. Splitting along E4 only gives zero-copy views.
       assert(B % BM == 0 && "B must be divisible by BM for broadcasting");
       uint32_t H = B / BM;
-      zdnnx_split_info si_scores, si_mask;
+      zdnnx_split_info si_scores, si_mask, si_masked_scores;
       zdnnx_prepare_split_info(
           &si_scores, &scores, 1, 0, 0, 0, "SDPA3D Basic scores");
-      zdnnx_prepare_split_info(&si_mask, Mask, 1, 0, 0, 0, "SDPA3D Basic Mask");
+      zdnnx_prepare_split_info(&si_mask, mask, 1, 0, 0, 0, "SDPA3D Basic Mask");
+      zdnnx_prepare_split_info(&si_masked_scores, &masked_scores, 1, 0, 0, 0,
+          "SDPA3D Basic masked scores");
       for (uint32_t b = 0; b < B; ++b) {
-        zdnnx_tile ts, tm;
+        zdnnx_tile ts, tm, tms;
         zdnnx_set_tile(&si_scores, &ts, NULL, b, 0, 0, 0);
         zdnnx_set_tile(&si_mask, &tm, NULL, b / H, 0, 0, 0);
-        zdnnx_add(&ts.data, &tm.data, &ts.data);
+        zdnnx_set_tile(&si_masked_scores, &tms, NULL, b, 0, 0, 0);
+        zdnnx_add(&ts.data, &tm.data, &tms.data);
       }
     }
   }
+  free_ztensor(&scores);
 
-  // probs = softmax(scores);
+  // probs = softmax(masked_scores);
   if (status == ZDNN_OK)
     status = create_3ds_ztensor(B, S, SK, &probs, NULL);
 
   if (status == ZDNN_OK)
-    zdnnx_softmax(&scores, NULL, SOFTMAX_ACT_NONE, &probs);
-  free_ztensor(&scores);
+    zdnnx_softmax(&masked_scores, NULL, SOFTMAX_ACT_NONE, &probs);
+  free_ztensor(&masked_scores);
 
   // output = probs * V
   if (status == ZDNN_OK)
@@ -802,7 +839,7 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
 //   + several    [S,1]   -- M, D, old_max, correction
 // clang-format on
 static zdnn_status flash_attention(const zdnn_ztensor *Q,
-    const zdnn_ztensor *KT, const zdnn_ztensor *Mask, const zdnn_ztensor *V,
+    const zdnn_ztensor *KT, const zdnn_ztensor *mask, const zdnn_ztensor *V,
     uint32_t tile_size, bool transpose_kt, zdnn_ztensor *output) {
 #ifdef ZDNNX_DEBUG
   printf("[SDPA3D Flash, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
@@ -813,7 +850,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
   uint32_t T = (tile_size < S) ? tile_size : S;
 
 #ifdef ZDNNX_DEBUG
-  uint32_t SK = zdnnx_get_transformed_dim(Mask, E1);
+  uint32_t SK = zdnnx_get_transformed_dim(mask, E1);
   uint32_t B = zdnnx_get_transformed_dim(Q, E4);
   printf("[SDPA3D Flash] S=%u, SK=%u, T=%u, B=%u, HV=%u\n", S, SK, T, B, HV);
 #endif
@@ -882,7 +919,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
       zdnnx_prepare_split_info(&si_kt, KT, 1, 0, T, 0, "Flash K(transKT)");
     else
       zdnnx_prepare_split_info(&si_kt, KT, 1, 0, 0, T, "Flash KT");
-    zdnnx_prepare_split_info(&si_mask, Mask, 1, 0, 0, T, "Flash Mask");
+    zdnnx_prepare_split_info(&si_mask, mask, 1, 0, 0, T, "Flash Mask");
     zdnnx_prepare_split_info(&si_v, V, 1, 0, T, 0, "Flash V");
     zdnnx_prepare_split_info(&si_out, output, 1, 0, 0, 0, "Flash Out");
 
@@ -986,11 +1023,9 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
         if (status == ZDNN_OK)
           zdnn_reduce(&scratch_tile, NULL, REDUCE_OP_MAXIMUM, &block_max_zt);
 
-        // 3. Update running max via pointer swap.
+        // 3. Update running max via buffer swap.
         if (status == ZDNN_OK) {
-          void *tmp = old_max_zt.buffer;
-          old_max_zt.buffer = max_row_zt.buffer;
-          max_row_zt.buffer = tmp;
+          swap_ztensor_buffers(&old_max_zt, &max_row_zt);
           zdnn_max(&old_max_zt, &block_max_zt, &max_row_zt);
         }
 
@@ -1076,7 +1111,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
 }
 
 zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
-    const zdnn_ztensor *Mask, const zdnn_ztensor *V, bool transpose_kt,
+    const zdnn_ztensor *mask, const zdnn_ztensor *V, bool transpose_kt,
     zdnn_ztensor *output) {
 #ifdef ZDNNX_DEBUG
   printf("[SDPA3D, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
@@ -1090,13 +1125,13 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   uint32_t tile_size = 1024;
   // sdpa_3d_basic handles a broadcasting mask by itself.
   if (use_basic || S <= tile_size)
-    return sdpa_3d_basic(Q, KT, Mask, V, transpose_kt, output);
+    return sdpa_3d_basic(Q, KT, mask, V, transpose_kt, output);
 
   // For flash attention, the mask has B entries along E4 while Q has B*H
   // entries. Process one batch element at a time, and use the mask entry
   // (b / H) for each of them.
   uint32_t BH = zdnnx_get_transformed_dim(Q, E4);
-  uint32_t BM = zdnnx_get_transformed_dim(Mask, E4);
+  uint32_t BM = zdnnx_get_transformed_dim(mask, E4);
   if (BM != BH) {
     assert(BH % BM == 0 && "BH must be divisible by BM for broadcasting");
     uint32_t H = BH / BM;
@@ -1104,7 +1139,7 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     zdnnx_split_info si_q, si_kt, si_mask, si_v, si_out;
     zdnnx_prepare_split_info(&si_q, Q, 1, 0, 0, 0, "SDPA3D bcast Q");
     zdnnx_prepare_split_info(&si_kt, KT, 1, 0, 0, 0, "SDPA3D bcast KT");
-    zdnnx_prepare_split_info(&si_mask, Mask, 1, 0, 0, 0, "SDPA3D bcast Mask");
+    zdnnx_prepare_split_info(&si_mask, mask, 1, 0, 0, 0, "SDPA3D bcast Mask");
     zdnnx_prepare_split_info(&si_v, V, 1, 0, 0, 0, "SDPA3D bcast V");
     zdnnx_prepare_split_info(&si_out, output, 1, 0, 0, 0, "SDPA3D bcast Out");
     for (uint32_t b = 0; b < BH && status == ZDNN_OK; ++b) {
@@ -1132,5 +1167,5 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
 
   // Choose tile size T: aligned to 64.
   return flash_attention(
-      Q, KT, Mask, V, /*tile_size*/ tile_size, transpose_kt, output);
+      Q, KT, mask, V, /*tile_size*/ tile_size, transpose_kt, output);
 }
