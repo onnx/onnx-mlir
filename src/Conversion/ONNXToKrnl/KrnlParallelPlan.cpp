@@ -392,14 +392,13 @@ static std::optional<KrnlParallelDecision> findBalancedSingleLevel(
     if (!desc.canParallelize(level) || !desc.tripCount(level).isLiteral() ||
         !isBalanced(desc, desc.width(level, level + 1)))
       continue;
-    TripCountProduct entries = desc.entries(level);
     if (desc.isUnderDynamicLoop(level) ||
         !forkOverheadIsBounded(desc, level, level + 1))
       continue;
     LLVM_DEBUG(llvm::dbgs()
                << "STEP 1: level " << level << ", trip count "
                << desc.tripCount(level).getLiteral() << ", balanced on "
-               << desc.threads() << " threads, entered " << entries
+               << desc.threads() << " threads, entered " << desc.entries(level)
                << " times, w " << desc.workPerIteration(level + 1) << "\n");
     return KrnlParallelDecision(level);
   }

@@ -756,26 +756,37 @@ static std::string buildParallelOptHelp() {
                 std::to_string(target.tuning.expectedThreads);
   }
   return "Enable parallelization (default: off).\n"
-         "--parallel enables it; --parallel=<N> (N > 0) also has the\n"
-         "compile-time parallel decisions assume N threads instead of the\n"
-         "target's default (" +
+         "--parallel or --parallel=true enables it; --parallel=<N> (N >= 2)\n"
+         "also has the compile-time parallel decisions assume N threads\n"
+         "instead of the target's default (" +
          defaults +
          ";\nthe target comes from -march, not the host). The run-time thread\n"
-         "count is still set by OMP_NUM_THREADS; --parallel=0 disables it.";
+         "count is still set by OMP_NUM_THREADS. --parallel=false or\n"
+         "--parallel=0 disables it.";
 }
 static const std::string parallelOptHelp = buildParallelOptHelp();
 static llvm::cl::opt<std::string> enableParallelOpt("parallel",
     llvm::cl::desc(parallelOptHelp), llvm::cl::value_desc("N"),
     llvm::cl::ValueOptional, llvm::cl::callback([](const std::string &arg) {
+      // true / false as for the former boolean option; 0 is false; N >= 2 is a
+      // thread count. 1 is rejected rather than given a meaning: "parallel on
+      // one thread" is neither on nor off.
       int64_t threads = 0;
-      if (!arg.empty() &&
-          (llvm::StringRef(arg).getAsInteger(10, threads) || threads < 0)) {
-        llvm::errs() << "onnx-mlir: --parallel expects a thread count, got '"
+      if (arg.empty() || arg == "true") {
+        enableParallel = true;
+      } else if (arg == "false" || arg == "0") {
+        enableParallel = false;
+      } else if (!llvm::StringRef(arg).getAsInteger(10, threads) &&
+                 threads >= 2) {
+        enableParallel = true;
+      } else {
+        llvm::errs() << "onnx-mlir: --parallel expects true, false or a "
+                        "thread count N >= 2 (--parallel=false disables), "
+                        "got '"
                      << arg << "'\n";
         exit(1);
       }
-      enableParallel = arg.empty() || threads > 0;
-      parallelExpectedThreads = threads > 0 ? threads : -1;
+      parallelExpectedThreads = threads >= 2 ? threads : -1;
     }),
     llvm::cl::cat(OnnxMlirOptions));
 
