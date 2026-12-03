@@ -716,25 +716,14 @@ int64_t estimateWorkPerElement(
   int64_t work = extraWorkPerElement;
   int64_t simpleOps = 0;
   for (auto [gop, count] : mix) {
-    if (gop >= GenericOps::LastGop)
-      continue; // A metric, not an operation.
-    bool veryExpensive =
-        gop == GenericOps::PowGop || gop == GenericOps::TrigGop ||
-        gop == GenericOps::TrigArcGop || gop == GenericOps::TrigHyperbolicGop;
-    bool expensive = gop == GenericOps::DivGop || gop == GenericOps::SqrtGop ||
-                     gop == GenericOps::ExpGop || gop == GenericOps::LogGop;
-    if (veryExpensive)
-      work += 50 * count;
-    else if (gop == GenericOps::ErfGop)
-      work += 30 * count; // Measured 14, but compute-bound: pays off sooner.
-    else if (expensive)
-      work += 10 * count;
+    int64_t unitWork = VectorMachineSupport::getWorkUnitsPerElement(gop);
+    if (unitWork == kWorkSimple)
+      simpleOps += count; // Pooled: several issue together.
     else
-      simpleOps += count;
+      work += unitWork * count; // Costlier ops, or 0 for a metric.
   }
-  // Up to three simple ops issue together: z17 measured ~1 per value for one
-  // to three of them (Abs, Relu, PRelu, Greater with a Cast).
-  work += (simpleOps + 2) / 3;
+  int64_t perUnit = VectorMachineSupport::getSimpleOpsPerWorkUnit();
+  work += llvm::divideCeil(simpleOps, perUnit) * kWorkSimple;
   return std::max<int64_t>(1, work);
 }
 

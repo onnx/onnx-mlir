@@ -32,6 +32,7 @@
 
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/IndexExpr.hpp"
+#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -145,18 +146,20 @@ struct KrnlParallelCost {
 
   // Work of one iteration of the innermost level of the bounds handed to the
   // decision, including everything the body hides there (inner krnl or scf
-  // loops, SIMD spans, memcpy). In work units: 1 = one simple vectorized
-  // element op on z17 (~0.2 ns). One digit of precision is enough. Per
-  // element (z17-measured, 2026-11-23):
+  // loops, SIMD spans, memcpy). In work units: one simple vectorized element
+  // op on the target (ParallelMachineSupport.hpp, which also holds the
+  // measurements). One digit of precision is enough. Per element, build from
+  // the named costs there:
   //
-  //      1   streamed copy or conversion, or up to three simple ops; loads
-  //          and stores overlap with the ops and are not counted (Abs 0.8,
-  //          ReduceSum 0.5, PRelu 1.0, stick or unstick ~0.7)
-  //      2   strided or scalar copy (Slice ~1.7)
-  //     10   exp, log, divide, sqrt; a scalar body of a handful of ops (a
-  //          gather or scatter with its index math)
-  //     30   erf (Erf 14, but compute-bound ops gain from threads sooner)
-  //     50   pow, trigonometry (Sin 48, Pow 62)
+  //   kWorkSimple             1   streamed copy or conversion, or up to
+  //                               kSimpleOpsPerWorkUnit simple ops (stick or
+  //                               unstick ~0.7)
+  //   kWorkStridedCopy        2   strided or scalar copy
+  //   kWorkExpensiveOp       10   exp, log, divide, sqrt
+  //   kWorkScalarIndexedBody 10   a scalar body of a handful of ops (a gather
+  //                               or scatter with its index math)
+  //   kWorkErf               30   erf
+  //   kWorkVeryExpensiveOp   50   pow, trigonometry
   //
   // Add ~10 to 20 per iteration for a call or offset computation that does
   // not scale with the elements (a memcpy of a small block): plusLiteral. For

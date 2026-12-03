@@ -110,8 +110,8 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
         /*parLastExclusiveDim=*/updatesRank,
         /*collapseLastExclusiveDim=*/updatesRank,
         {.minTripCount = 4,
-            .bodyCost =
-                workUnits(std::max<int64_t>(10, 2 + 3 * indexDepthForCost))});
+            .bodyCost = workUnits(std::max<int64_t>(
+                kWorkScalarIndexedBody, 2 + 3 * indexDepthForCost))});
     if (enableParallel && parallelizable)
       plan.tryCreateParallel(create.krnl, op, "scatterND", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

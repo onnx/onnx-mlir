@@ -2287,7 +2287,7 @@ struct ZHighToZLowDataConversionLowering
       // z17, near the measured break-even of the unstick). That test, not the
       // 1024 floor, decides for a static size; a dynamic one stays parallel.
       auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
-          {.minTripCount = 1024, .bodyCost = workUnits(1)});
+          {.minTripCount = 1024, .bodyCost = workUnits(kWorkSimple)});
       if (plan.findParallelDim(op, "dlf16-f32 conversion fully parallelized",
               lbs, flattenedOutputDims) != NO_PAR_FOUND)
         useParallel = true;

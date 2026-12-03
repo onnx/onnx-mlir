@@ -131,11 +131,13 @@ static bool splitsEvenly(int64_t width, int64_t threads) {
          saturatingMul(kMaxSlowestToAveragePercent, width);
 }
 
-// Cycles to recover one collapsed level's index from the collapsed loop's: 2
-// for a power-of-two literal (shift and mask), 6 for another literal
-// (multiply-high), 40 for a dynamic size (hardware divide). Rough estimates;
-// only the ratios matter.
-static int64_t indexRecoveryCostInCycles(IndexExpr tripCount) {
+// Work to recover one collapsed level's index from the collapsed loop's, in
+// work units, so that it compares with bodyCost: 2 for a power-of-two literal
+// (shift and mask), 6 for another literal (multiply-high), 40 for a dynamic
+// size (hardware divide). Cycle estimates on z17, where one work unit is about
+// one cycle; on a target where a simple element op is cheaper than a cycle
+// they understate recovery. Rough; only the ratios matter.
+static int64_t indexRecoveryWork(IndexExpr tripCount) {
   if (!tripCount.isLiteral())
     return 40;
   return llvm::isPowerOf2_64(tripCount.getLiteral()) ? 2 : 6;
@@ -249,8 +251,8 @@ struct CandidateMetrics {
   bool underDynamicLoop = false;     // Entered an unknown number of times.
   int64_t w = 0;                     // Known work of one parallel iteration.
   int64_t workPerThreadPerEntry = 0; // ceil(P/T) * w, known factors only.
-  int64_t recoveryCycles = 0;        // Index recovery per collapsed iteration.
-  int64_t recoveryPercentOfWork = 0; // recoveryCycles as a percent of w.
+  int64_t recoveryWork = 0;          // Index recovery per collapsed iteration.
+  int64_t recoveryPercentOfWork = 0; // recoveryWork as a percent of w.
   int64_t dynSizeCount = 0;          // Dynamic sizes the group covers.
   int64_t numLevels() const { return group.end - group.first; }
 };
@@ -463,9 +465,8 @@ static CandidateMetrics computeCandidateMetrics(
   m.workPerThreadPerEntry = workPerThreadPerEntry(desc, group.first, group.end);
   // One index recovery per member below the head.
   for (int64_t level = group.first + 1; level < group.end; ++level)
-    m.recoveryCycles += indexRecoveryCostInCycles(desc.tripCount(level));
-  m.recoveryPercentOfWork =
-      (100 * m.recoveryCycles) / std::max<int64_t>(1, m.w);
+    m.recoveryWork += indexRecoveryWork(desc.tripCount(level));
+  m.recoveryPercentOfWork = (100 * m.recoveryWork) / std::max<int64_t>(1, m.w);
   m.dynSizeCount = width.dynSizeCount;
   return m;
 }
@@ -525,10 +526,9 @@ static void printCandidateMetrics(
                << (m.underDynamicLoop ? ", under dynamic loop" : "")
                << ", entries " << desc.entries(m.group.first) << ", w "
                << desc.workPerIteration(m.group.end) << ", work/thread/entry "
-               << m.workPerThreadPerEntry << ", recovery " << m.recoveryCycles
-               << " cyc = " << m.recoveryPercentOfWork
-               << "% of w, dynamic sizes " << m.dynSizeCount
-               << (kept ? "" : dropped) << "\n";
+               << m.workPerThreadPerEntry << ", recovery " << m.recoveryWork
+               << " = " << m.recoveryPercentOfWork << "% of w, dynamic sizes "
+               << m.dynSizeCount << (kept ? "" : dropped) << "\n";
 }
 #endif
 

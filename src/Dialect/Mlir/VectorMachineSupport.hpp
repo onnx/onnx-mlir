@@ -159,6 +159,18 @@ public:
       int64_t &vectorizedOpNum, int64_t &scalarOpNum,
       int64_t &maxVectorRegisterPressure);
 
+  // Work of one element of a generic op, in the parallel cost model's work
+  // units (ParallelMachineSupport.hpp): kWorkSimple for a simple op, which
+  // issues with up to getSimpleOpsPerWorkUnit() - 1 others, more for a costlier
+  // one; 0 for a metric. The default is z17's; a target overrides it once
+  // measured.
+  static int64_t getWorkUnitsPerElement(GenericOps gop) {
+    return vms()->computeWorkUnitsPerElement(gop);
+  }
+  static int64_t getSimpleOpsPerWorkUnit() {
+    return vms()->computeSimpleOpsPerWorkUnit();
+  }
+
 protected:
   // Virtual functions that do the actual work. Called by the "get" functions.
   virtual std::string computeArchName() = 0;
@@ -168,6 +180,8 @@ protected:
   virtual int64_t computeArchVectorLength(mlir::Type elementType);
   virtual int64_t computeArchVectorLength(
       GenericOps gop, mlir::Type elementType) = 0;
+  virtual int64_t computeWorkUnitsPerElement(GenericOps gop);
+  virtual int64_t computeSimpleOpsPerWorkUnit();
 
 private:
   static VectorMachineSupport *vms() {

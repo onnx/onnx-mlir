@@ -2768,7 +2768,7 @@ struct ONNXWhereOpLowering : public ConversionPattern {
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = workUnits(1)});
+          {.minTripCount = 4, .bodyCost = workUnits(kWorkSimple)});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "where op not simdized", lbs, ubs);

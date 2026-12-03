@@ -10,6 +10,7 @@
 
 #include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
+#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
 
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/Support/Debug.h"
@@ -50,8 +51,7 @@ namespace onnx_mlir {
       globalVectorMachineSupport = new SSE42x86VectorMachineSupport();
     // Arm uses arch, and arch=native returns apple-mXXX.
   } else if (arch.compare("aarch64") == 0 || arch.compare("arm64") == 0 ||
-             arch.compare("apple-m1") == 0 || arch.compare("apple-m2") == 0 ||
-             arch.compare("apple-m3") == 0 || arch.compare("apple-m4") == 0) {
+             isAppleSiliconArch(arch)) {
     // Arm arch
     globalVectorMachineSupport = new NeonVectorMachineSupport();
   } else {
@@ -81,6 +81,55 @@ int64_t VectorMachineSupport::computeArchVectorLength(Type elementType) {
   assert(simdBitSize >= typeBitSize && simdBitSize % typeBitSize == 0 &&
          "bad machine vector length");
   return (simdBitSize / typeBitSize);
+}
+
+// z17-measured defaults (ParallelMachineSupport.hpp). Every enumerator is
+// listed, with no default, so a new GenericOps value must be costed here.
+int64_t VectorMachineSupport::computeWorkUnitsPerElement(GenericOps gop) {
+  switch (gop) {
+  case GenericOps::PowGop:
+  case GenericOps::TrigArcGop:
+  case GenericOps::TrigGop:
+  case GenericOps::TrigHyperbolicGop:
+    return kWorkVeryExpensiveOp;
+  case GenericOps::ErfGop:
+    return kWorkErf;
+  case GenericOps::DivGop:
+  case GenericOps::ExpGop:
+  case GenericOps::LogGop:
+  case GenericOps::SqrtGop:
+    return kWorkExpensiveOp;
+  case GenericOps::AbsGop:
+  case GenericOps::ArithmeticGop:
+  case GenericOps::CeilDivGop:
+  case GenericOps::CeilGop:
+  case GenericOps::CompareGop:
+  case GenericOps::ConversionGop:
+  case GenericOps::CopySignGop:
+  case GenericOps::FloorDivGop:
+  case GenericOps::FloorGop:
+  case GenericOps::FmaGop:
+  case GenericOps::LogicalGop:
+  case GenericOps::MinMaxGop:
+  case GenericOps::MinMaxAcrossGop:
+  case GenericOps::MulGop:
+  case GenericOps::RemGop:
+  case GenericOps::roundEvenGop:
+  case GenericOps::ScalarOnlyGop:
+  case GenericOps::SelectGop:
+  case GenericOps::ShiftGop:
+  case GenericOps::ShuffleGop:
+  case GenericOps::SumAcrossGop:
+    return kWorkSimple;
+  case GenericOps::LastGop:
+  case GenericOps::EstimatedVectorRegisterPressure:
+    return 0; // Metrics, not operations.
+  }
+  llvm_unreachable("unhandled GenericOps value");
+}
+
+int64_t VectorMachineSupport::computeSimpleOpsPerWorkUnit() {
+  return kSimpleOpsPerWorkUnit;
 }
 
 /*static*/ double VectorMachineSupport::getAvgArchVectorLength(GenOpMix &genOps,

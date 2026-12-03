@@ -123,7 +123,7 @@ struct ONNXGatherOpLowering : public OpConversionPattern<ONNXGatherOp> {
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/outputRank,
         /*collapseLastExclusiveDim=*/outputRank,
-        {.minTripCount = 4, .bodyCost = workUnits(10)});
+        {.minTripCount = 4, .bodyCost = workUnits(kWorkScalarIndexedBody)});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "gather", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

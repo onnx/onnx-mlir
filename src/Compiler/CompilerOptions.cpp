@@ -744,20 +744,26 @@ static llvm::cl::opt<bool, true> onnxOpTransformReportOpt(
 // parsed in the callback, because llvm::cl::parser<long> is final on Linux.
 //
 // The help text lists each target's default thread count from the tuning
-// constants of ParallelMachineSupport.hpp (header only: that library links
-// this one), so it follows them when a target is retuned. Built before the
+// table of ParallelMachineSupport.hpp (header only: that library links this
+// one), so it follows it when a target is added or retuned. Built before the
 // option, in this translation unit, so it outlives it.
-static const std::string parallelOptHelp =
-    "Enable parallelization (default: off).\n"
-    "--parallel enables it; --parallel=<N> (N > 0) also has the\n"
-    "compile-time parallel decisions assume N threads instead of the\n"
-    "target's default (z17: " +
-    std::to_string(kZ17ParallelTuning.expectedThreads) +
-    ", apple-arm: " + std::to_string(kAppleArmParallelTuning.expectedThreads) +
-    ", other targets: " +
-    std::to_string(kGenericParallelTuning.expectedThreads) +
-    ";\nthe target comes from -march, not the host). The run-time thread\n"
-    "count is still set by OMP_NUM_THREADS; --parallel=0 disables it.";
+static std::string buildParallelOptHelp() {
+  std::string defaults;
+  for (const ParallelTarget &target : kParallelTargets) {
+    if (!defaults.empty())
+      defaults += ", ";
+    defaults += std::string(target.name) + ": " +
+                std::to_string(target.tuning.expectedThreads);
+  }
+  return "Enable parallelization (default: off).\n"
+         "--parallel enables it; --parallel=<N> (N > 0) also has the\n"
+         "compile-time parallel decisions assume N threads instead of the\n"
+         "target's default (" +
+         defaults +
+         ";\nthe target comes from -march, not the host). The run-time thread\n"
+         "count is still set by OMP_NUM_THREADS; --parallel=0 disables it.";
+}
+static const std::string parallelOptHelp = buildParallelOptHelp();
 static llvm::cl::opt<std::string> enableParallelOpt("parallel",
     llvm::cl::desc(parallelOptHelp), llvm::cl::value_desc("N"),
     llvm::cl::ValueOptional, llvm::cl::callback([](const std::string &arg) {
@@ -1277,6 +1283,10 @@ int64_t getZArchNum(const std::string &arch, const std::string cpu) {
   if (num == -1)
     num = decodeZArchNum(cpu);
   return num;
+}
+
+bool isAppleSiliconArch(const std::string &arch) {
+  return llvm::StringRef(arch).starts_with("apple-m");
 }
 
 std::string getTargetArchOption(bool forLLVMToolchain) {

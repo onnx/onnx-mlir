@@ -11,7 +11,10 @@
 #include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Debug.h"
+
+#include <iterator>
 
 #define DEBUG_TYPE "dialect_builder"
 
@@ -33,22 +36,30 @@ namespace onnx_mlir {
   // pin a target -- gets the generic numbers on any host. A Mac
   // cross-compiling with -march=z17 gets the z17 numbers, as it should.
   int64_t zArchNum = getZArchNum(arch, cpu);
-  bool isAppleArm = zArchNum < 0 && arch.rfind("apple-m", 0) == 0;
-  if (zArchNum == 15)
-    globalParallelMachineSupport = new ZArch15ParallelMachineSupport();
+  bool isAppleArm = zArchNum < 0 && isAppleSiliconArch(arch);
+  llvm::StringRef name = "generic";
+  if (zArchNum >= 15)
+    name = "z17/arch15";
+  else if (zArchNum == 14)
+    name = "z16/arch14";
   else if (isAppleArm)
-    globalParallelMachineSupport = new AppleArmParallelMachineSupport();
-  else
-    globalParallelMachineSupport = new GenericParallelMachineSupport();
-  assert(globalParallelMachineSupport &&
-         "failed to allocate parallel machine support");
+    name = "apple-m*";
+  // The last entry, generic, is the fallback.
+  const ParallelTarget *target = &std::end(kParallelTargets)[-1];
+  for (const ParallelTarget &t : kParallelTargets)
+    if (name == t.name) {
+      target = &t;
+      break;
+    }
+  assert(name == target->name && "target name missing from kParallelTargets");
+  globalParallelMachineSupport = new ParallelMachineSupport(*target);
 
   // Start from the target's own values, then let an explicitly given
   // command-line option win. A negative value means "not given": these
   // overrides are how a number stops being justified-by-argument and starts
   // being measured, per target, which is the only way the measurement means
   // anything.
-  ParallelTuning tuning = globalParallelMachineSupport->computeTuning();
+  ParallelTuning tuning = target->tuning;
   if (collapseMinParTripCountFloor >= 0)
     tuning.minParTripCountFloor = collapseMinParTripCountFloor;
   if (collapseMinAmortWork >= 0)
@@ -59,7 +70,7 @@ namespace onnx_mlir {
     tuning.forkCost = parallelForkCost;
   if (parallelExpectedThreads > 0)
     tuning.expectedThreads = parallelExpectedThreads;
-  assert(tuning.expectedThreads > 0 && "expected a positive thread count");
+  assert(tuning.isValid() && "invalid parallel tuning after overrides");
   globalParallelMachineSupport->tuning = tuning;
 
   LLVM_DEBUG(llvm::dbgs() << "use parallel tuning " << getArchName()

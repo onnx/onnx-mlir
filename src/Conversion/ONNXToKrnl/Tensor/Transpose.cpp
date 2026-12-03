@@ -272,7 +272,8 @@ private:
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/2, /*collapseLastExclusiveDim=*/2,
         {.minTripCount = 8,
-            .bodyCost = workUnits(1).mul(elemsToCopy).plusLiteral(8)});
+            .bodyCost =
+                workUnits(kWorkSimple).mul(elemsToCopy).plusLiteral(8)});
     if (enableParallel) {
       // Because we are doing block copying, there is no risk that the
       // parallelized dimension result in systematic false sharing of the

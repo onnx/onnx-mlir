@@ -226,6 +226,8 @@ std::string getTargetTripleOption();
 void setTargetArch(const std::string &arch);
 void clearTargetArch();
 int64_t getZArchNum(const std::string &arch, const std::string cpu);
+// Apple silicon: an apple-m* arch, which is what --march=native gives on a Mac.
+bool isAppleSiliconArch(const std::string &arch);
 std::string getTargetArchOption(bool forLLVMToolchain = false);
 
 void setTargetCPU(const std::string &cpu);
