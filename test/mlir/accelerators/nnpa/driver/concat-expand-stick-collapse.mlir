@@ -1,5 +1,5 @@
-// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --printIR %s | FileCheck %s
-// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --disable-collapse --printIR %s | FileCheck --check-prefix=NOCOLLAPSE %s
+// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --parallel-fork-cost=1000 --printIR %s | FileCheck %s
+// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --parallel-fork-cost=1000 --disable-collapse --printIR %s | FileCheck --check-prefix=NOCOLLAPSE %s
 
 // Collapse coverage for the zhigh.concat-expand-stick fused op, the sibling of
 // concat-expand-stick-parallel.mlir. ZHighToZLowFusedConcatExpandStickLowering
@@ -11,10 +11,14 @@
 // compile-time assertion only.
 //
 // The outer loop over the concat's non-innermost dims shared by both inputs is
-// here [0, concatAxis) = [0, 2), sizes 2 and 2. Neither level alone meets the
-// minimum trip count for a parallel region (4), so with collapse off no region
-// is created at all; with collapse on, the two levels fuse into one region of 4
-// iterations.
+// here [0, concatAxis) = [0, 2), sizes 2 and 2. Neither level alone has the 4
+// iterations the parallel plan (KrnlParallelPlan) asks of a region, so with
+// collapse off no region is created at all; with collapse on, the two levels
+// fuse into one region of 4 iterations. The fork cost is pinned
+// (--parallel-fork-cost=1000), so that this test covers the lowering, not a
+// target's measured tuning: one iteration of 1536 work units per thread
+// repays it. With z16's measured fork cost (2700) it would not, and no region
+// would be created.
 
 func.func @concat_expand_stick_collapse(%arg0: tensor<2x2x3x64xf32>, %arg1: tensor<2x2x5x64xf32>) -> tensor<12x8x64xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
   %axes  = onnx.Constant dense<2>               : tensor<1xi64>

@@ -1,5 +1,5 @@
 // RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --printIR %s | FileCheck --check-prefix=PAR_OFF %s
-// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --printIR %s | FileCheck --check-prefix=PAR_ON %s
+// RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --parallel-fork-cost=1000 --printIR %s | FileCheck --check-prefix=PAR_ON %s
 
 // Lowering of the zhigh.concat-expand-stick fused op (the GQA/MQA
 // "repeat KV heads after cache-concat" idiom; see
@@ -16,9 +16,14 @@
 //
 // With --parallel on, the outer loop over the concat's non-innermost dims
 // shared by both concat inputs (here dims [0, concatAxis) = [0, 2), sizes
-// 2 and 4) gets a single krnl.parallel marking the first dim whose static
-// trip count meets tryCreateKrnlParallel's minimum-iteration threshold (4):
-// dim 0 (trip count 2) is skipped, dim 1 (trip count 4) is picked.
+// 2 and 4) gets a single krnl.parallel, placed by the parallel plan
+// (KrnlParallelPlan): each candidate must have at least 4 iterations and
+// repay the fork cost with its work per thread. The fork cost is pinned
+// (--parallel-fork-cost=1000), so that this test covers the lowering, not a
+// target's measured tuning. Dim 0 alone has 2 iterations, too few; dim 1
+// alone (4 iterations of 1536 work units, one per thread) repays the fork and
+// is picked. With z16's measured fork cost (2700) it would not, and the plan
+// would collapse both dims instead.
 
 func.func @concat_expand_stick_parallel(%arg0: tensor<2x4x3x64xf32>, %arg1: tensor<2x4x5x64xf32>) -> tensor<24x8x64xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
   %axes  = onnx.Constant dense<2>               : tensor<1xi64>
