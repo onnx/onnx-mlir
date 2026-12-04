@@ -43,7 +43,7 @@
 #include "src/Conversion/KrnlToLLVM/ConvertKrnlToLLVM.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 #include "src/Dialect/Krnl/KrnlOps.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 #include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 #include "src/Dialect/ONNX/ONNXDialect.hpp"
 #include "src/Dialect/ONNX/ONNXOps.hpp"
@@ -71,7 +71,7 @@ void configurePasses() {
   // Set global parallel machine support. Takes the triple too: the cost of
   // entering a parallel region depends on the OpenMP runtime, so two targets
   // can differ here at an identical -march.
-  ParallelMachineSupport::setGlobalParallelMachineSupport(mtriple, march, mcpu);
+  MachineModel::setGlobalMachineModel(mtriple, march, mcpu);
   configureConstPropONNXToONNXPass(onnxConstPropRoundFPToInt,
       onnxConstPropExpansionBound, onnxConstPropDisablePatterns,
       disableConstantProp);

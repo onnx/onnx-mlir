@@ -321,7 +321,7 @@ static void computeBilinearSamplingPlan(const KrnlBuilder &createKrnl,
 static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
     ONNXGridSampleOpAdaptor adaptor, ConversionPatternRewriter &rewriter,
     Location loc, Value alloc, ONNXGridSampleOpShapeHelper &shapeHelper,
-    bool enableParallel) {
+    bool enableParallel, bool enableCollapse) {
 
   Value input = adaptor.getX();
   Value grid = adaptor.getGrid();
@@ -409,10 +409,27 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
         SmallVector<IndexExpr, 3> applyUbs = {
             SymIE(outputDims[1]), SymIE(H_out), SymIE(W_out)};
 
-        // Plan holds the whole nest, not just the channel loop: the window
-        // stops at 1, so the same ref is chosen either way.
-        auto plan = KrnlParallelPlan::noCollapse(
-            applyLoopDef, /*first*/ 0, /*last excl*/ 1, /*cost*/ {4});
+        // out[n, c, h, w] is written once per iteration, which reads only the
+        // input and this batch's sampling plan (phase 1 is done), so the nest
+        // is order-independent and the collapse claim can be all of it: with
+        // few channels, C x H_out (x W_out) still makes a wide region.
+        //
+        // bodyCost: eight plan loads (four indices, four weights), four pixel
+        // gathers with their address adds, a weighted sum and a store; zeros
+        // padding adds a mask load and a test and a select per tap. The region
+        // is entered once per batch, by the N loop around this nest, which the
+        // plan does not see; with its work declared, each entry must repay its
+        // own fork cost.
+        bool hasMask = paddingMode == "zeros";
+        WorkMix applyWork = WorkMix().addScalar({{GenericOps::FmaGop, 4},
+            {GenericOps::ScalarOnlyGop, 4}, {GenericOps::MemGop, 13}});
+        if (hasMask)
+          applyWork.addScalar({{GenericOps::LogicalGop, 4},
+              {GenericOps::SelectGop, 4}, {GenericOps::MemGop, 1}});
+        KrnlParallelPlan plan(applyLoopDef, enableCollapse,
+            /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/3,
+            /*collapseLastExclusiveDim=*/3,
+            {.minTripCount = 4, .bodyCost = applyWork});
         if (enableParallel) {
           plan.tryCreateParallel(create.krnl, op, "gridsample 2d bilinear opt",
               applyLbs, applyUbs);
@@ -502,6 +519,32 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
   return success();
 }
 
+// Work of one output element of a direct (unplanned) GridSample, for the
+// parallel bodyCost: `rank` grid coordinates loaded and unnormalized (two
+// fmas each) and converted to indices (rounded for nearest, floored with their
+// two fractions otherwise), then `numTaps` taps, each bounds-checked in every
+// dimension (two compares and a select) with ~1 scalar op of address
+// arithmetic per dimension and a gather, `weightFmas` fmas for the weights,
+// one fma per tap for the blend, and a store.
+static WorkMix gridSampleElementWork(
+    int64_t rank, int64_t numTaps, int64_t weightFmas) {
+  bool nearest = numTaps == 1;
+  GenOpMix mix;
+  mix[GenericOps::FmaGop] = 2 * rank + weightFmas + (nearest ? 0 : numTaps);
+  mix[GenericOps::ConversionGop] = rank;
+  if (nearest) {
+    mix[GenericOps::roundEvenGop] = rank;
+  } else {
+    mix[GenericOps::FloorGop] = rank;
+    mix[GenericOps::ArithmeticGop] = 2 * rank;
+  }
+  mix[GenericOps::CompareGop] = 2 * rank * numTaps;
+  mix[GenericOps::SelectGop] = numTaps;
+  mix[GenericOps::ScalarOnlyGop] = rank * numTaps;
+  mix[GenericOps::MemGop] = rank + numTaps + 1;
+  return WorkMix().addScalar(mix);
+}
+
 //===----------------------------------------------------------------------===//
 // 2D GridSample Lowering
 //===----------------------------------------------------------------------===//
@@ -509,7 +552,7 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
 static LogicalResult lowerGridSample2D(ONNXGridSampleOp op,
     ONNXGridSampleOpAdaptor adaptor, ConversionPatternRewriter &rewriter,
     Location loc, Value alloc, ONNXGridSampleOpShapeHelper &shapeHelper,
-    bool enableParallel) {
+    bool enableParallel, bool enableCollapse) {
 
   Value input = adaptor.getX();
   Value grid = adaptor.getGrid();
@@ -537,12 +580,19 @@ static LogicalResult lowerGridSample2D(ONNXGridSampleOp op,
   SmallVector<IndexExpr, 4> lbs(outputRank, LitIE(0));
   DimsExpr ubs = shapeHelper.getOutputDims();
 
-  // Parallelize outer loops (N, C) for better performance.
-  // The two outer loops (batch and channel) are independent and can be
-  // parallelized.
-  // Plan holds the whole nest, not the 2-element slice: same ref either way.
-  auto plan = KrnlParallelPlan::noCollapse(
-      loopDef, /*first*/ 0, /*last excl*/ 2, /*cost*/ {4});
+  // Parallelize outer loops (N, C, H_out). Each iteration writes its own
+  // output element and reads only the input and the grid, so the nest is
+  // order-independent and any run of these levels may be collapsed: with a
+  // small batch and few channels, N x C x H_out still makes a wide region.
+  //
+  // bodyCost: one output element, by mode: nearest is one tap, bilinear four
+  // taps, cubic sixteen taps and eight cubic weights of three fmas each.
+  int64_t numTaps = mode == "nearest" ? 1 : (mode == "cubic" ? 16 : 4);
+  int64_t weightFmas = mode == "cubic" ? 24 : 0;
+  KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
+      /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
+      {.minTripCount = 4,
+          .bodyCost = gridSampleElementWork(/*rank=*/2, numTaps, weightFmas)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 2d", lbs, ubs);
   }
@@ -688,7 +738,7 @@ static LogicalResult lowerGridSample2D(ONNXGridSampleOp op,
 static LogicalResult lowerGridSample3D(ONNXGridSampleOp op,
     ONNXGridSampleOpAdaptor adaptor, ConversionPatternRewriter &rewriter,
     Location loc, Value alloc, ONNXGridSampleOpShapeHelper &shapeHelper,
-    bool enableParallel) {
+    bool enableParallel, bool enableCollapse) {
 
   Value input = adaptor.getX();
   Value grid = adaptor.getGrid();
@@ -717,12 +767,16 @@ static LogicalResult lowerGridSample3D(ONNXGridSampleOp op,
   SmallVector<IndexExpr, 5> lbs(outputRank, LitIE(0));
   DimsExpr ubs = shapeHelper.getOutputDims();
 
-  // Parallelize outer loops (N, C) for better performance.
-  // The two outer loops (batch and channel) are independent and can be
-  // parallelized.
-  // Plan holds the whole nest, not the 2-element slice: same ref either way.
-  auto plan = KrnlParallelPlan::noCollapse(
-      loopDef, /*first*/ 0, /*last excl*/ 2, /*cost*/ {4});
+  // Parallelize outer loops (N, C, D_out), as in the 2-D case.
+  //
+  // bodyCost: one output element, by mode: nearest is one tap, trilinear
+  // eight taps.
+  int64_t numTaps = mode == "nearest" ? 1 : 8;
+  KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
+      /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
+      {.minTripCount = 4,
+          .bodyCost =
+              gridSampleElementWork(/*rank=*/3, numTaps, /*weightFmas=*/0)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 3d", lbs, ubs);
   }
@@ -848,16 +902,18 @@ static LogicalResult lowerGridSample3D(ONNXGridSampleOp op,
 //===----------------------------------------------------------------------===//
 
 struct ONNXGridSampleOpLowering : public OpConversionPattern<ONNXGridSampleOp> {
-  ONNXGridSampleOpLowering(
-      TypeConverter &typeConverter, MLIRContext *ctx, bool enableParallel)
+  ONNXGridSampleOpLowering(TypeConverter &typeConverter, MLIRContext *ctx,
+      bool enableParallel, bool enableCollapse)
       : OpConversionPattern(typeConverter, ctx) {
     this->enableParallel =
         enableParallel &&
         OnnxToKrnlLoweringConfiguration::enableSpecificParallelOps.isEnabled(
             ONNXGridSampleOp::getOperationName());
+    this->enableCollapse = enableCollapse;
   }
 
   bool enableParallel = false;
+  bool enableCollapse = false;
 
   LogicalResult matchAndRewrite(ONNXGridSampleOp gridSampleOp,
       ONNXGridSampleOpAdaptor adaptor,
@@ -923,14 +979,14 @@ struct ONNXGridSampleOpLowering : public OpConversionPattern<ONNXGridSampleOp> {
       if (ENABLE_GRIDSAMPLE_BILINEAR_OPT &&
           (mode == "linear" || mode == "bilinear")) {
         result = lowerGridSample2DBilinearOptimized(gridSampleOp, adaptor,
-            rewriter, loc, alloc, shapeHelper, enableParallel);
+            rewriter, loc, alloc, shapeHelper, enableParallel, enableCollapse);
       } else {
         result = lowerGridSample2D(gridSampleOp, adaptor, rewriter, loc, alloc,
-            shapeHelper, enableParallel);
+            shapeHelper, enableParallel, enableCollapse);
       }
     } else if (inputRank == 5) {
       result = lowerGridSample3D(gridSampleOp, adaptor, rewriter, loc, alloc,
-          shapeHelper, enableParallel);
+          shapeHelper, enableParallel, enableCollapse);
     } else {
       return emitError(
           loc, "GridSample only supports 2D (4D input) and 3D (5D input)");
@@ -946,8 +1002,10 @@ struct ONNXGridSampleOpLowering : public OpConversionPattern<ONNXGridSampleOp> {
 };
 
 void populateLoweringONNXGridSampleOpPattern(RewritePatternSet &patterns,
-    TypeConverter &typeConverter, MLIRContext *ctx, bool enableParallel) {
-  patterns.insert<ONNXGridSampleOpLowering>(typeConverter, ctx, enableParallel);
+    TypeConverter &typeConverter, MLIRContext *ctx, bool enableParallel,
+    bool enableCollapse) {
+  patterns.insert<ONNXGridSampleOpLowering>(
+      typeConverter, ctx, enableParallel, enableCollapse);
 }
 
 } // namespace onnx_mlir
