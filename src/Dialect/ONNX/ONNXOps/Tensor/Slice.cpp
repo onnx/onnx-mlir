@@ -97,7 +97,7 @@ LogicalResult ONNXSliceOpShapeHelper::computeShape() {
     int ii = axesIntLit[i];
     // Get start, end, step, and dim index expressions.
     // Get start.
-    SymbolIndexExpr startInput =
+    IndexExpr startInput =
         createIE->getIntFromArrayAsSymbol(operandAdaptor.getStarts(), i);
     if (startInput.isUndefined())
       return op->emitError("start input parameter could not be processed");
@@ -210,8 +210,8 @@ LogicalResult ONNXSliceOp::inferShapes(
   {
     OpBuilder builder(this->getContext());
     OnnxBuilder createONNX(builder, this->getLoc());
-    const Type elementType = builder.getIntegerType(64);
-    const auto tensorType = RankedTensorType::get({startsDim}, elementType);
+    const Type i64Type = builder.getIntegerType(64);
+    const auto tensorType = RankedTensorType::get({startsDim}, i64Type);
 
     // If axes is not specified, default to [0, ..., ndim-1]
     if (isNoneValue(axes)) {
