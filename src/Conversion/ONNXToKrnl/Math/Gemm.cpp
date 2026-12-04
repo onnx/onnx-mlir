@@ -365,8 +365,33 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
     IndexExpr numBlocks = M.floorDiv(R);
     if (!(M.isLiteral() && M.getLiteral() < R)) {
       ValueRange blockLoop = create.krnl.defineLoops(1);
+      // Work of one block of R rows, as genRows emits it. Over the full
+      // vectors of K: per vector, R loads of A, N loads of B and R x N FMAs.
+      // Over the scalar tail of K: per output and element, a multiply-add and
+      // two loads. Then per output: a horizontal sum (only with full vectors),
+      // alpha and the bias when present, and the store.
+      GenOpMix epilogue = {{GenericOps::MemGop, 1}};
+      if (alphaLit != 1.0)
+        epilogue[GenericOps::MulGop] += 1;
+      if (hasBias) {
+        epilogue[GenericOps::MemGop] += 1;
+        epilogue[GenericOps::ArithmeticGop] += 1;
+        if (betaLit != 1.0)
+          epilogue[GenericOps::MulGop] += 1;
+      }
+      WorkMix blockWork =
+          WorkMix()
+              .addSimd(
+                  {{GenericOps::FmaGop, R * N}, {GenericOps::MemGop, R + N}},
+                  elementType, kTailStart)
+              .addScalar({{GenericOps::FmaGop, 1}, {GenericOps::MemGop, 2}},
+                  R * N * (K - kTailStart))
+              .addScalar({{GenericOps::SumAcrossGop, 1}}, kVecs > 0 ? R * N : 0)
+              .addSimd(epilogue, elementType, R * N);
+      // The trip count floor is low: the fork-cost test on blockWork decides,
+      // and two blocks with a long K may well be worth a region.
       auto plan = KrnlParallelPlan::noCollapse(blockLoop, /*first*/ 0,
-          /*last excl*/ 1, {.minTripCount = 4, .bodyCost = R * N * (K + 4)});
+          /*last excl*/ 1, {.minTripCount = 2, .bodyCost = blockWork});
       if (enableParallel)
         plan.tryCreateParallel(create.krnl, op, "GEMM small N row blocks",
             {LitIE(0)}, {numBlocks});
