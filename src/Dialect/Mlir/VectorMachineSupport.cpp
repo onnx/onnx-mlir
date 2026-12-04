@@ -38,7 +38,7 @@ namespace onnx_mlir {
     globalVectorMachineSupport = new ZArch13VectorMachineSupport();
   } else if (zArchNum == 14) {
     globalVectorMachineSupport = new ZArch14VectorMachineSupport();
-  } else if (zArchNum == 15) {
+  } else if (zArchNum >= 15) {
     globalVectorMachineSupport = new ZArch15VectorMachineSupport();
     // Intel uses arch
   } else if (arch.compare("x86-64") == 0) {
@@ -158,7 +158,7 @@ int64_t ZArch14VectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
   case GenericOps::CallGop: /* One call per vector, if issued per vector. */
   case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
@@ -247,7 +247,7 @@ int64_t SSE42x86VectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
   case GenericOps::CallGop: /* One call per vector, if issued per vector. */
   case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
@@ -346,7 +346,7 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
   case GenericOps::CallGop: /* One call per vector, if issued per vector. */
   case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:

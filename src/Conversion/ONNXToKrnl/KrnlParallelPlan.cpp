@@ -264,10 +264,11 @@ struct ParallelNestDesc {
     return prefix.getNumDyn() == 0 && prefix.getLiteral() > tune.maxForkCount;
   }
   // w: work of one parallel iteration of a region ending at `end` (inner trip
-  // counts x bodyCost).
+  // counts x bodyCost; 1 unit per iteration if the site did not estimate it).
   TripCountProduct workPerIteration(int64_t end) const {
-    return width(end, rank()).mul(cost.bodyCost);
+    return width(end, rank()).mul(cost.bodyCost.value_or(TripCountProduct{}));
   }
+  bool isWorkEstimated() const { return cost.bodyCost.has_value(); }
 
   // May the level carry a region by itself? In the search window and not
   // excluded. (The collapse window may be narrower: levels in between can be
@@ -365,7 +366,7 @@ static bool repaysForkCost(
 // region (including one the body hides, a dynamic factor of bodyCost) gets the
 // benefit of the doubt: it may be large, as in STEP 0's search, and treating
 // it as 1 would drop every dynamic shape. A site that did not estimate its
-// work has a dynamic factor by default, so it is never tested here.
+// work is never tested here.
 static bool meetsPerEntryForkRule(
     const ParallelNestDesc &desc, int64_t first, int64_t end) {
   if (desc.isUnderDynamicLoop(first))
@@ -373,6 +374,8 @@ static bool meetsPerEntryForkRule(
   // Not a target property: an off switch (--parallel-fork-test-static=false)
   // to compare against the placement without this test, from the same build.
   if (!parallelForkTestStatic)
+    return true;
+  if (!desc.isWorkEstimated())
     return true;
   // workPerIteration(first): every level from `first` down, times bodyCost.
   return desc.workPerIteration(first).getNumDyn() > 0 ||
@@ -630,8 +633,14 @@ KrnlParallelDecision decideKrnlParallel(ArrayRef<IndexExpr> lbs,
     int64_t collapseLastExclusiveDim, KrnlParallelCost cost) {
   ParallelNestDesc desc(lbs, ubs, parFirstInclusiveDim, parLastExclusiveDim,
       exclusiveDims, collapseLastExclusiveDim, cost);
-  LLVM_DEBUG(llvm::dbgs() << "parallel plan: minTripCount " << cost.minTripCount
-                          << ", bodyCost " << cost.bodyCost << "\n");
+  LLVM_DEBUG({
+    llvm::dbgs() << "parallel plan: minTripCount " << cost.minTripCount
+                 << ", bodyCost ";
+    if (cost.bodyCost)
+      llvm::dbgs() << *cost.bodyCost << "\n";
+    else
+      llvm::dbgs() << "not estimated\n";
+  });
   // STEP 0 when no collapse is claimed or possible (collapse needs two adjacent
   // collapsible levels; also keeps such sites unchanged), else the
   // collapse-possible path.
@@ -700,7 +709,11 @@ KrnlParallelPlan::KrnlParallelPlan(ValueRange loopDef, bool enableCollapse,
           // No flag or a rank-0 nest (nothing to collapse): a noCollapse plan.
           enableCollapse && !loopDef.empty() ? collapseLastExclusiveDim
                                              : NO_COLLAPSE_CLAIM,
-          cost, exclusiveDims) {}
+          cost, exclusiveDims) {
+  // Checked whatever enableCollapse says, so a site that forgets it fails in
+  // every build, not only with collapse on.
+  assert(cost.bodyCost && "a collapse-eligible site must estimate bodyCost");
+}
 
 /*static*/ KrnlParallelPlan KrnlParallelPlan::noCollapse(ValueRange loopDef,
     int64_t parFirstInclusiveDim, int64_t parLastExclusiveDim,

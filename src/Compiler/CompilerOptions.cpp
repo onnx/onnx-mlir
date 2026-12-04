@@ -17,6 +17,7 @@
 #include "llvm/TargetParser/Host.h"
 
 #include <filesystem>
+#include <iterator>
 #include <sstream>
 
 #include "ExternalUtil.hpp"

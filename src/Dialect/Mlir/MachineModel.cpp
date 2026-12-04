@@ -10,6 +10,7 @@
 
 #include "src/Dialect/Mlir/MachineModel.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
+#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Debug.h"
@@ -67,7 +68,9 @@ int64_t getMachineTargetIndex(const std::string &arch, const std::string &cpu) {
 
   LLVM_DEBUG(llvm::dbgs() << "use machine model " << getTargetName()
                           << " for triple \"" << triple << "\" arch \"" << arch
-                          << "\" cpu \"" << cpu << "\": minParTripCountFloor "
+                          << "\" cpu \"" << cpu << "\" with SIMD arch "
+                          << VectorMachineSupport::getArchName()
+                          << ": minParTripCountFloor "
                           << tuning.minParTripCountFloor << ", minAmortWork "
                           << tuning.minAmortWork << ", maxForkCount "
                           << tuning.maxForkCount << ", forkCost "

@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <optional>
 #include <string>
 
 namespace onnx_mlir {
@@ -209,10 +210,13 @@ struct KrnlParallelCost {
   // Any site whose iteration hides a loop, a memcpy or a SIMD span must count
   // it. It cannot be inferred: the body is not built yet.
   //
-  // Left at its default, the site has not estimated its work: at least 1
-  // unit, the rest unknown (one dynamic factor). A region entered a known
-  // number of times then skips the per-entry fork test; once declared, each
-  // entry must repay its fork cost (work per thread per entry >= forkCost).
+  // Left unset (nullopt), the site has not estimated its work, which is not
+  // the same as work with a dynamic size: the plan then counts 1 unit per
+  // iteration (for the growth guard, the index-recovery ratio and a region
+  // under a dynamic loop), and a region entered a known number of times skips
+  // the per-entry fork test. Once declared, each entry must repay its fork
+  // cost (work per thread per entry >= forkCost). Collapse-eligible sites
+  // must declare it (asserted by their constructor).
   // On z17 at 4 threads, an f32 stream of simple elementwise ops (~1.75 per
   // value for a unary op, ~2.5 for a binary one: per vector of 4, the op and
   // a vector load or store per array at 3 each) then needs ~8,500 to 12,000
@@ -221,7 +225,7 @@ struct KrnlParallelCost {
   // This also covers a region entered repeatedly by a loop around the nest
   // that the site does not hand over: with its work declared, each entry must
   // repay its fork cost, however many entries there are.
-  TripCountProduct bodyCost = {.literalProduct = 1, .dynSizeCount = 1};
+  std::optional<TripCountProduct> bodyCost;
 };
 
 // What the decision procedure concluded: no parallelism, one level, or a group
@@ -266,8 +270,9 @@ public:
   // noCollapse or noLoopRefs site, bodyCost is read only by the fork-cost
   // test. At a collapse-eligible site it is always read, and leaving it
   // unestimated can produce an answer worse than no collapse (see
-  // KrnlParallelCost). Write it with designated initializers, as the collapse
-  // sites do; that also makes a stray `{someInt}` in this slot visible.
+  // KrnlParallelCost), so this constructor asserts that it is set. Write it
+  // with designated initializers, as the collapse sites do; that also makes a
+  // stray `{someInt}` in this slot visible.
   KrnlParallelPlan(mlir::ValueRange loopDef, bool enableCollapse,
       int64_t parFirstInclusiveDim, int64_t parLastExclusiveDim,
       int64_t collapseLastExclusiveDim, KrnlParallelCost cost,

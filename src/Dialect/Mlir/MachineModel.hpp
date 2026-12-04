@@ -310,10 +310,14 @@ inline constexpr MachineTarget kMachineTargets[] = {
 inline constexpr int64_t kNumMachineTargets =
     sizeof(kMachineTargets) / sizeof(kMachineTargets[0]);
 
-// A bad table entry fails the build, not a compile.
+// A bad table entry fails the build, not a compile. A simple instruction
+// (ArithmeticGop, scalar or SIMD) is the work unit, so it costs exactly 1 on
+// every target, by definition.
 constexpr bool allMachineTargetsValid() {
   for (const MachineTarget &target : kMachineTargets)
-    if (!target.workPerInstruction || !target.parallel.isValid())
+    if (!target.workPerInstruction || !target.parallel.isValid() ||
+        target.workPerInstruction(GenericOps::ArithmeticGop, false) != 1 ||
+        target.workPerInstruction(GenericOps::ArithmeticGop, true) != 1)
       return false;
   return true;
 }
