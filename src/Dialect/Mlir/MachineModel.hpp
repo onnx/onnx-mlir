@@ -260,16 +260,22 @@ inline constexpr MachineTarget kMachineTargets[] = {
             // 4 MB; the chunk size makes no difference at 16 MB.
             .memcpyMinParallelBytes = 256 << 10,
             .memcpyChunkBytes = 64 << 10}},
-    // IBM z16 (arch14). Not measured yet: a copy of the z17 values, so that
-    // -march=z16 gets z17's placement rather than the generic one until the
-    // z16 runs are in (see "Tuning onnx-mlir's parallel placement for a new
-    // target"). Replace every field once measured.
+    // IBM z16 (arch14). Measured 2026-12-04 on Linux on Z, 4 cores, one
+    // thread per core, default wait policy: a simple SIMD instruction takes
+    // 0.096 ns and an empty region costs 88 / 507 / 537 / 564 ns at 1 / 2 /
+    // 3 / 4 threads, so forkCost is the 4-thread value, ~5,900 units. Loads
+    // and stores, call cost, index recovery and the per-op ratios match
+    // z17's within the model's error, so z16 uses z17's prices. Parallel
+    // whole-buffer copy (ScatterElements, 64 KB chunks, 2026-12-04): no gain
+    // at 64 KB (one chunk), 1.7 to 2.6x faster than sequential at 256 KB,
+    // 3.3x at 4 MB and 3.7x at 16 MB on 4 threads; 1 MB gains least (0.8 to
+    // 1.1x), as on z17. So the gate is 256 KB, as on z17.
     {.name = "z16/arch14",
         .workPerInstruction = z17WorkPerInstruction,
         .parallel = {.minParTripCountFloor = 0,
             .minAmortWork = 32,
             .maxForkCount = 2,
-            .forkCost = 5300,
+            .forkCost = 5900,
             .expectedThreads = 4,
             .memcpyMinParallelBytes = 256 << 10,
             .memcpyChunkBytes = 64 << 10}},

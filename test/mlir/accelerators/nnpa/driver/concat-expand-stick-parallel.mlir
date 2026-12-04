@@ -22,7 +22,7 @@
 // (--parallel-fork-cost=1000), so that this test covers the lowering, not a
 // target's measured tuning. Dim 0 alone has 2 iterations, too few; dim 1
 // alone (4 iterations of 1024 work units, one per thread) repays the fork and
-// is picked. With z16's fork cost (5300, z17's until z16 is measured) neither
+// is picked. With z16's fork cost (5900, measured 2026-12-04) neither
 // it nor the collapsed dims (2 iterations per thread) would, and no region
 // would be created.
 

@@ -17,7 +17,7 @@
 // fuse into one region of 4 iterations. The fork cost is pinned
 // (--parallel-fork-cost=1000), so that this test covers the lowering, not a
 // target's measured tuning: one iteration of 1024 work units per thread
-// repays it. With z16's fork cost (5300, z17's until z16 is measured) it would
+// repays it. With z16's fork cost (5900, measured 2026-12-04) it would
 // not, and no region would be created.
 
 func.func @concat_expand_stick_collapse(%arg0: tensor<2x2x3x64xf32>, %arg1: tensor<2x2x5x64xf32>) -> tensor<12x8x64xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
