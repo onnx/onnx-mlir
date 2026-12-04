@@ -10,7 +10,6 @@
 
 #include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
 
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/Support/Debug.h"
@@ -81,55 +80,6 @@ int64_t VectorMachineSupport::computeArchVectorLength(Type elementType) {
   assert(simdBitSize >= typeBitSize && simdBitSize % typeBitSize == 0 &&
          "bad machine vector length");
   return (simdBitSize / typeBitSize);
-}
-
-// z17-measured defaults (ParallelMachineSupport.hpp). Every enumerator is
-// listed, with no default, so a new GenericOps value must be costed here.
-int64_t VectorMachineSupport::computeWorkUnitsPerElement(GenericOps gop) {
-  switch (gop) {
-  case GenericOps::PowGop:
-  case GenericOps::TrigArcGop:
-  case GenericOps::TrigGop:
-  case GenericOps::TrigHyperbolicGop:
-    return kWorkVeryExpensiveOp;
-  case GenericOps::ErfGop:
-    return kWorkErf;
-  case GenericOps::DivGop:
-  case GenericOps::ExpGop:
-  case GenericOps::LogGop:
-  case GenericOps::SqrtGop:
-    return kWorkExpensiveOp;
-  case GenericOps::AbsGop:
-  case GenericOps::ArithmeticGop:
-  case GenericOps::CeilDivGop:
-  case GenericOps::CeilGop:
-  case GenericOps::CompareGop:
-  case GenericOps::ConversionGop:
-  case GenericOps::CopySignGop:
-  case GenericOps::FloorDivGop:
-  case GenericOps::FloorGop:
-  case GenericOps::FmaGop:
-  case GenericOps::LogicalGop:
-  case GenericOps::MinMaxGop:
-  case GenericOps::MinMaxAcrossGop:
-  case GenericOps::MulGop:
-  case GenericOps::RemGop:
-  case GenericOps::roundEvenGop:
-  case GenericOps::ScalarOnlyGop:
-  case GenericOps::SelectGop:
-  case GenericOps::ShiftGop:
-  case GenericOps::ShuffleGop:
-  case GenericOps::SumAcrossGop:
-    return kWorkSimple;
-  case GenericOps::LastGop:
-  case GenericOps::EstimatedVectorRegisterPressure:
-    return 0; // Metrics, not operations.
-  }
-  llvm_unreachable("unhandled GenericOps value");
-}
-
-int64_t VectorMachineSupport::computeSimpleOpsPerWorkUnit() {
-  return kSimpleOpsPerWorkUnit;
 }
 
 /*static*/ double VectorMachineSupport::getAvgArchVectorLength(GenOpMix &genOps,
@@ -209,6 +159,8 @@ int64_t ZArch14VectorMachineSupport::computeArchVectorLength(
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
     return 1; // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -296,6 +248,8 @@ int64_t SSE42x86VectorMachineSupport::computeArchVectorLength(
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
     return 1; // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; //// 1 - 16 byte operations.
@@ -393,6 +347,8 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
     return 1; // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -469,34 +425,5 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
 
 // =============================================================================
 // Support for Generic Operation Mix
-
-GenOpMix computeGenOpMixUnion(const GenOpMix &mix1, const GenOpMix &mix2) {
-  GenOpMix u;
-  // Pick ops from the first mix.
-  for (auto pair : mix1) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    u[genOp] = num;
-  }
-  // Merge entries from the second mix.
-  for (auto pair : mix2) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    if (u.find(genOp) != u.end()) {
-      // Merge the 2 operation counts/metrics.
-      if (genOp == GenericOps::EstimatedVectorRegisterPressure) {
-        // For register pressure, pick the max of both.
-        u[genOp] = std::max(u[genOp], num);
-      } else {
-        // For operation count, use the sum of both
-        u[genOp] += num;
-      }
-    } else {
-      // First time we have this.
-      u[genOp] = num;
-    }
-  }
-  return u;
-}
 
 } // namespace onnx_mlir

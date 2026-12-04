@@ -1,10 +1,10 @@
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel=false --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel=0 --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel --EmitMLIR --printIR %s | FileCheck --check-prefix=T4 %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel=true --EmitMLIR --printIR %s | FileCheck --check-prefix=T4 %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel=2 --EmitMLIR --printIR %s | FileCheck --check-prefix=T2 %s
-// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=2700 --parallel=8 --EmitMLIR --printIR %s | FileCheck --check-prefix=T8 %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel=false --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel=0 --EmitMLIR --printIR %s | FileCheck --check-prefix=OFF %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel --EmitMLIR --printIR %s | FileCheck --check-prefix=T4 %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel=true --EmitMLIR --printIR %s | FileCheck --check-prefix=T4 %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel=2 --EmitMLIR --printIR %s | FileCheck --check-prefix=T2 %s
+// RUN: onnx-mlir -O3 -march=z17 --parallel-fork-cost=5300 --parallel=8 --EmitMLIR --printIR %s | FileCheck --check-prefix=T8 %s
 // RUN: not onnx-mlir --parallel=1 %s 2>&1 | FileCheck --check-prefix=ERR %s
 // RUN: not onnx-mlir --parallel=-2 %s 2>&1 | FileCheck --check-prefix=ERR %s
 // RUN: not onnx-mlir --parallel=yes %s 2>&1 | FileCheck --check-prefix=ERR %s
@@ -14,9 +14,10 @@
 // compile-time decisions assuming N threads; anything else is an error.
 //
 // Each Add flattens into one SIMD loop entered once, so it is parallel only if
-// one thread's share repays the fork cost (pinned to z17's 2,700 work units):
-// ceil(elements / N) >= 2,700 at 1 unit per element. 8,192 elements pass at
-// 2 threads only; 16,384 pass at 2 and 4 threads, not at 8.
+// one thread's share repays the fork cost (pinned to z17's 5,300 work units):
+// at 1.75 units per element (per vector of 4 f32: the add, two loads and a
+// store at 2 each), a thread needs about 3,000 elements. 8,192 elements pass
+// at 2 threads only; 16,384 pass at 2 and 4 threads, not at 8.
 
 func.func @small(%arg0: tensor<64x128xf32>, %arg1: tensor<64x128xf32>) -> tensor<64x128xf32> {
   %0 = "onnx.Add"(%arg0, %arg1) : (tensor<64x128xf32>, tensor<64x128xf32>) -> tensor<64x128xf32>

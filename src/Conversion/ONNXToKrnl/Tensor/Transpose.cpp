@@ -263,17 +263,18 @@ private:
     // argument the comment below makes for a single level, which composes
     // across levels.
     //
-    // bodyCost is the block length plus the call: one innermost iteration
-    // here copies elemsToCopy elements, so that many work units, not the one a
-    // scalar body would cost, plus ~8 for the two offsets and the memcpy
-    // call (z17: blocks of 8 measured ~2 per element). Declaring it is what
-    // lets a group be judged against the work it is amortized over, and a
-    // region against its fork cost.
+    // bodyCost is the block and the call: one innermost iteration here is a
+    // memcpy of elemsToCopy elements, read and written, plus ~2 scalar ops for
+    // the two offsets. Declaring it is what lets a group be judged against the
+    // work it is amortized over, and a region against its fork cost.
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/2, /*collapseLastExclusiveDim=*/2,
         {.minTripCount = 8,
-            .bodyCost =
-                workUnits(kWorkSimple).mul(elemsToCopy).plusLiteral(8)});
+            .bodyCost = WorkMix()
+                            .addScalar({{GenericOps::ScalarOnlyGop, 2},
+                                {GenericOps::CallGop, 1}})
+                            .addSimd({{GenericOps::MemGop, 2}}, inMemRefType,
+                                elemsToCopy)});
     if (enableParallel) {
       // Because we are doing block copying, there is no risk that the
       // parallelized dimension result in systematic false sharing of the

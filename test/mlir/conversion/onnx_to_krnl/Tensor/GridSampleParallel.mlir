@@ -37,7 +37,9 @@ func.func @test_gridsample_2d_parallel_small_batch(%arg0: tensor<1x20x4x4xf32>, 
 // -----
 
 // COM: Test 2D GridSample with large batch (BS=16) and few channels (C=3) for parallelization.
-// COM: C=3 alone is too narrow for a region; collapsing C x H_out x W_out gives 12.
+// COM: C=3 alone is too narrow for a region. One output element (~44 work units, its 13
+// COM: loads and stores included) clears minAmortWork, so the group grows onto W_out:
+// COM: C x H_out x W_out gives 12.
 func.func @test_gridsample_2d_parallel_large_batch(%arg0: tensor<16x3x4x4xf32>, %arg1: tensor<16x2x2x2xf32>) -> tensor<16x3x2x2xf32> {
   %0 = "onnx.GridSample"(%arg0, %arg1) {align_corners = 0 : si64, mode = "linear", padding_mode = "zeros"} : (tensor<16x3x4x4xf32>, tensor<16x2x2x2xf32>) -> tensor<16x3x2x2xf32>
   return %0 : tensor<16x3x2x2xf32>

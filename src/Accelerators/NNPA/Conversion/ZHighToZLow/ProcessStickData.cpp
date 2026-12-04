@@ -203,7 +203,7 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
 static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
     ValueRange operands /*converted*/, Value alloc, DimsExpr &outputDims,
     int64_t unrollVL, bool enableParallel, bool disableSaturation,
-    bool enablePrefetch, int64_t workPerValue,
+    bool enablePrefetch, const WorkMix &workPerStick,
     UnifiedStickSupportList::IterateFctOver4xF32 processVectorOfF32Vals) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
       MemRefBuilder, VectorBuilder, SCFBuilder, MathBuilder, ZLowBuilder>;
@@ -236,11 +236,11 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
     // TODO: may want to check if ub of rank makes sense here.
     // Its ok here even to partition rank-1, included in (0..rank(, because
     // rank-1 is tiled. So we are still dealing with multiple of sticks.
-    // One iteration processes one stick of 64 values, workPerValue each.
-    // Small tensors are entered once for little work, so the region must
-    // repay its fork cost.
+    // One iteration processes one stick of 64 values, workPerStick. Small
+    // tensors are entered once for little work, so the region must repay its
+    // fork cost.
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ rank,
-        {.minTripCount = 8, .bodyCost = workUnits(workPerValue * stickLen)});
+        {.minTripCount = 8, .bodyCost = workPerStick});
     parId = plan.findParallelDim(
         op, "compiler-generated stickify", tiledLbs, tiledUbs);
     if (parId == NO_PAR_FOUND)
@@ -543,14 +543,20 @@ struct ONNXElementwiseOpLoweringWithNNPALayout
         };
     // Unroll: can unroll up to 8 (for 8 * simd of 8 = 1 stick of 64.)
     int64_t unrollFactor = 8;
-    // Work per value, for the parallel decision: the op itself, plus a dlf16
-    // conversion per input and one for the output.
-    GenOpMix mix = getGenOpMix<ElementwiseOp>(rewriter.getF32Type(), op);
-    int64_t workPerValue =
-        estimateWorkPerElement(mix, (int64_t)op->getNumOperands() + 1);
+    // Work of one stick of 64 values, for the parallel decision: the op itself
+    // in f32, plus a dlf16 conversion and a load per input and one of each
+    // for the output.
+    Type f32Type = rewriter.getF32Type();
+    int64_t numSticks = (int64_t)op->getNumOperands() + 1;
+    GenOpMix mix = computeGenOpMixUnion(getGenOpMix<ElementwiseOp>(f32Type, op),
+        {{GenericOps::ConversionGop, numSticks}});
+    WorkMix workPerStick =
+        WorkMix()
+            .addSimd(mix, f32Type, /*len=*/64)
+            .addSimd({{GenericOps::MemGop, numSticks}}, f32Type, /*len=*/64);
     IterateOverStickInputOutput(create.krnl, op, adaptor.getOperands(), alloc,
         shapeHelper->getOutputDims(), unrollFactor, enableParallel,
-        disableSaturation, true /*prefetch*/, workPerValue, fct);
+        disableSaturation, true /*prefetch*/, workPerStick, fct);
 
     // replace op.
     rewriter.replaceOp(op, alloc);
@@ -678,16 +684,23 @@ struct FuzedStickUnstickGenericLayerNormaOpLowering
     //
     // The plan is handed E2's bound in tiles, ceil(E2 / B): that is the tile
     // loop's trip count, and what a collapsed E2 iterates. bodyCost: one
-    // iteration normalizes B rows of E1 values, ~10 work units per value, as
-    // for the CPU LayerNorm (Normalization.cpp, where 10 matched the z17
-    // break-even): the statistics pass and the normalize pass, with their
-    // dlf16 conversions.
+    // iteration normalizes B rows of E1 values. Per value, in f32: the
+    // statistics pass converts X from dlf16 and accumulates the sum and the
+    // sum of squares (an add and an fma); the normalize pass converts X again,
+    // subtracts the mean, scales and shifts (a multiply and an fma) and
+    // converts Y back; X is loaded twice, Y stored once, the scale and bias
+    // loaded in f32.
     int64_t outerRank = ubs.size();
     int64_t parRank = std::min(outerRank, static_cast<int64_t>(2));
     KrnlParallelPlan plan(outerOptLoops, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parRank,
         /*collapseLastExclusiveDim=*/outerRank,
-        {.minTripCount = 4, .bodyCost = workUnits(10 * B * E1.getLiteral())});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::ConversionGop, 3}, {GenericOps::ArithmeticGop, 2},
+                    {GenericOps::FmaGop, 2}, {GenericOps::MulGop, 1},
+                    {GenericOps::MemGop, 5}},
+                elementType, B * E1.getLiteral())});
     if (enableParallel) {
       // LBs and UBs are here only used to determine when/where parallelism is
       // good; not used in the actual LB/UB of the actual loops.

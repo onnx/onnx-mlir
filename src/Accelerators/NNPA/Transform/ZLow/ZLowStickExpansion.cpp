@@ -312,11 +312,16 @@ public:
     assert(totVL <= 64 && "bad unroll");
 
     // Parallel... One iteration stickifies one tile of 64 values: conversion
-    // and saturation, about 1 work unit per value (z17: ~0.7 measured, loads
-    // and stores included). Small tensors are entered once for little work,
-    // so the region must repay its fork cost.
+    // from f32 and saturation (a min and a max), a load and a store per
+    // vector. Small tensors are entered once for little work, so the region
+    // must repay its fork cost.
     auto plan = KrnlParallelPlan::noCollapse(loopDefs, /*first*/ 0,
-        /*last excl*/ rank, {.minTripCount = 8, .bodyCost = workUnits(64)});
+        /*last excl*/ rank,
+        {.minTripCount = 8,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::ConversionGop, 1}, {GenericOps::MinMaxGop, 2},
+                    {GenericOps::MemGop, 2}},
+                rewriter.getF32Type(), /*len=*/64)});
     if (enableParallel) {
       // TODO: may want to check if ub of rank makes sense here.
       plan.tryCreateParallel(

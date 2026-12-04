@@ -104,12 +104,14 @@ struct ONNXConcatOpLowering : public OpConversionPattern<ONNXConcatOp> {
       // to fuse. When 'axis' is 0 or 1 the exclusion leaves no run of two
       // adjacent safe levels, so the frame quick-exits to STEP 0 and the IR is
       // unchanged -- collapse only ever engages here for axis >= 2.
-      // bodyCost 1: one innermost iteration is a load and a store, plus an
-      // offset add on the axis level.
+      // bodyCost: one innermost iteration is a scalar load and a store, plus
+      // an offset add on the axis level.
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/2,
-          {.minTripCount = 4, .bodyCost = workUnits(kWorkSimple)},
+          {.minTripCount = 4,
+              .bodyCost = WorkMix().addScalar(
+                  {{GenericOps::ScalarOnlyGop, 1}, {GenericOps::MemGop, 2}})},
           /*excl dims*/ {axis});
       if (enableParallel)
         plan.tryCreateParallel(create.krnl, op, "concat", lbs, commonUB);

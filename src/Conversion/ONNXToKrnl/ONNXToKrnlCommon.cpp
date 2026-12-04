@@ -22,7 +22,7 @@
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/DialectBuilder.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Dialect/ONNX/OnnxElementsAttrBuilder.hpp"
 
@@ -711,22 +711,6 @@ bool isOverComputeSafe(Operation *op) {
 }
 
 // New style.
-int64_t estimateWorkPerElement(
-    const GenOpMix &mix, int64_t extraWorkPerElement) {
-  int64_t work = extraWorkPerElement;
-  int64_t simpleOps = 0;
-  for (auto [gop, count] : mix) {
-    int64_t unitWork = VectorMachineSupport::getWorkUnitsPerElement(gop);
-    if (unitWork == kWorkSimple)
-      simpleOps += count; // Pooled: several issue together.
-    else
-      work += unitWork * count; // Costlier ops, or 0 for a metric.
-  }
-  int64_t perUnit = VectorMachineSupport::getSimpleOpsPerWorkUnit();
-  work += llvm::divideCeil(simpleOps, perUnit) * kWorkSimple;
-  return std::max<int64_t>(1, work);
-}
-
 int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
     int64_t collapsedInnermostLoops, GenOpMix &genOps, bool canOverCompute,
     int64_t &simdLoopStaticTripCount, bool &simdOnly) {
@@ -1130,16 +1114,20 @@ void emitMemcpy(PatternRewriter &rewriter, Location loc, Operation *op,
       getMemRefEltSizeInBytes(mlir::cast<MemRefType>(src.getType()));
   // A parallel copy is split into chunks, one memcpy each; the gate and the
   // chunk size are per target (ParallelTuning).
-  const ParallelTuning &tune = ParallelMachineSupport::getTuning();
+  const ParallelTuning &tune = MachineModel::getParallelTuning();
   int64_t chunkElems = std::max<int64_t>(1, tune.memcpyChunkBytes / eltBytes);
   IndexExpr numChunks = numElems.ceilDiv(chunkElems);
   auto emitParallelCopy = [&](const KrnlBuilder &createKrnl) {
     ValueRange loopDef = createKrnl.defineLoops(1);
     DimsExpr lbs = {LitIE(0)}, ubs = {numChunks};
-    // bodyCost: one iteration copies a chunk of chunkElems elements.
+    // bodyCost: one iteration is a memcpy of a chunk, read and written.
     auto plan = KrnlParallelPlan::noCollapse(loopDef,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/1,
-        {.minTripCount = 2, .bodyCost = workUnits(chunkElems)});
+        {.minTripCount = 2,
+            .bodyCost = WorkMix()
+                            .addScalar({{GenericOps::CallGop, 1}})
+                            .addSimd({{GenericOps::MemGop, 2}}, src.getType(),
+                                chunkElems)});
     plan.tryCreateParallel(createKrnl, op, msg, lbs, ubs);
     createKrnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
         [&](const KrnlBuilder &createKrnl, ValueRange loopInd) {

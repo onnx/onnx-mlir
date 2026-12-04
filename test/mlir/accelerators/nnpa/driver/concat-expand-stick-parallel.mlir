@@ -21,9 +21,10 @@
 // repay the fork cost with its work per thread. The fork cost is pinned
 // (--parallel-fork-cost=1000), so that this test covers the lowering, not a
 // target's measured tuning. Dim 0 alone has 2 iterations, too few; dim 1
-// alone (4 iterations of 1536 work units, one per thread) repays the fork and
-// is picked. With z16's measured fork cost (2700) it would not, and the plan
-// would collapse both dims instead.
+// alone (4 iterations of 1024 work units, one per thread) repays the fork and
+// is picked. With z16's fork cost (5300, z17's until z16 is measured) neither
+// it nor the collapsed dims (2 iterations per thread) would, and no region
+// would be created.
 
 func.func @concat_expand_stick_parallel(%arg0: tensor<2x4x3x64xf32>, %arg1: tensor<2x4x5x64xf32>) -> tensor<24x8x64xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
   %axes  = onnx.Constant dense<2>               : tensor<1xi64>

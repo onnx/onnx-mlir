@@ -199,14 +199,24 @@ struct ONNXFusedSplitOpGatherLowering
       // which is 1 at inference. The window stops at two levels, as at the
       // other collapse sites, so index recovery is a single divide.
       //
-      // bodyCost: one outer iteration runs both halves' SIMD loops, D elements
-      // in all, ~1 work unit each (streamed SIMD load, op and store; z17
-      // measured 0.6 to 0.8 for such elementwise ops).
+      // bodyCost: one outer iteration runs both halves' SIMD loops, D / 2
+      // elements each: the half's op (none for a plain slice), a vector load
+      // of `data` and a store.
+      auto halfOps = [&](Operation *opNode) {
+        GenOpMix mix;
+        if (opNode)
+          mix = getGenOpMixForElementwiseOp(elemType, opNode);
+        mix[GenericOps::MemGop] += 2;
+        return mix;
+      };
+      WorkMix bothHalves = WorkMix()
+                               .addSimd(halfOps(opLowNode), elemType, D / 2)
+                               .addSimd(halfOps(opHighNode), elemType, D / 2);
       int64_t parLevels = std::min(rank - 1, (int64_t)2);
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
           /*collapseLastExclusiveDim=*/parLevels,
-          {.minTripCount = 4, .bodyCost = workUnits(D)});
+          {.minTripCount = 4, .bodyCost = bothHalves});
       if (enableParallel) {
         plan.tryCreateParallel(create.krnl, fusedOp.getOperation(),
             "simd-split-op-gather fused outer loop", lbs, ubs);

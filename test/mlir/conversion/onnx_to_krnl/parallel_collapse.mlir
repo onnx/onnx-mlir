@@ -310,9 +310,11 @@ func.func @test_par_excluded_dim_bites(%arg0 : tensor<?x4x?x128xf32>, %arg1 : te
 // numLastDims is 1 and the nest is the outer [batch,16,seq] with a 128-element
 // memcpy as its body -- the one covered site whose bounds are a truncation of the
 // output rank and whose body is bulk work rather than one element. That body is
-// declared as bodyCost, which is what puts the group's index recovery at 1 cycle
-// per 100 work units: one shift and mask against a 128-element copy. Left at the
-// default of 1 the same group would be priced at 200. It would still be formed
+// declared as bodyCost, which is what puts the group's index recovery under 1%
+// of the work: one shift and mask (2 work units) against a 128-element memcpy
+// (544 with no -march, which vectorizes nothing: a load and a store per value
+// and the call). Left at the default of 1 the same group would be priced at
+// 400%. It would still be formed
 // here -- the level below it is dynamic, so the growth guard reads MAYBE rather
 // than NO -- so what the declaration buys at this site is an honest price rather
 // than a different answer. It is a site whose inner levels are *literal* that

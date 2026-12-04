@@ -24,7 +24,7 @@
 #include "onnx-mlir/Compiler/OMCompilerTypes.h"
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Compiler/JsonConfigObject.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 
 #define DEBUG_TYPE "compiler_options"
 
@@ -744,16 +744,16 @@ static llvm::cl::opt<bool, true> onnxOpTransformReportOpt(
 // parsed in the callback, because llvm::cl::parser<long> is final on Linux.
 //
 // The help text lists each target's default thread count from the tuning
-// table of ParallelMachineSupport.hpp (header only: that library links this
+// table of MachineModel.hpp (header only: that library links this
 // one), so it follows it when a target is added or retuned. Built before the
 // option, in this translation unit, so it outlives it.
 static std::string buildParallelOptHelp() {
   std::string defaults;
-  for (const ParallelTarget &target : kParallelTargets) {
+  for (const MachineTarget &target : kMachineTargets) {
     if (!defaults.empty())
       defaults += ", ";
     defaults += std::string(target.name) + ": " +
-                std::to_string(target.tuning.expectedThreads);
+                std::to_string(target.parallel.expectedThreads);
   }
   return "Enable parallelization (default: off).\n"
          "--parallel or --parallel=true enables it; --parallel=<N> (N >= 2)\n"
@@ -809,7 +809,7 @@ static llvm::cl::opt<bool, true> disableOMPNowaitOpt("disable-omp-nowait",
     llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
 
 // Overrides for the target-derived parallel cost model constants; see
-// src/Dialect/Mlir/ParallelMachineSupport.hpp for what each one means. A
+// src/Dialect/Mlir/MachineModel.hpp for what each one means. A
 // negative value, the default, means "use the target's own value". These are
 // common to both drivers on purpose: the lit tests that pin down a collapse
 // decision run under onnx-mlir-opt, which sees only the common and opt
@@ -825,8 +825,9 @@ static llvm::cl::opt<int64_t, true> collapseMinParTripCountFloorOpt(
 static llvm::cl::opt<int64_t, true> collapseMinAmortWorkOpt(
     "collapse-min-amort-work",
     llvm::cl::desc(
-        "Smallest number of elements one fused iteration must cover for\n"
-        "an index rematerialization chain to stay amortized (default=-1,\n"
+        "Smallest amount of work, in work units, one fused iteration must\n"
+        "cover for an index rematerialization chain to stay amortized\n"
+        "(default=-1,\n"
         "meaning use the target's own value)."),
     llvm::cl::location(collapseMinAmortWork), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
@@ -842,7 +843,7 @@ static llvm::cl::opt<int64_t, true> collapseMaxForkCountOpt(
 static llvm::cl::opt<int64_t, true> parallelForkCostOpt("parallel-fork-cost",
     llvm::cl::desc(
         "Cost of entering one parallel region, in work units (about one\n"
-        "simple vector element operation each). A region under a loop with\n"
+        "simple instruction each, scalar or SIMD). A region under a loop with\n"
         "a dynamic trip count is only placed when its work per entry repays\n"
         "this cost (default=-1, meaning use the target's own value)."),
     llvm::cl::location(parallelForkCost), llvm::cl::init(-1),

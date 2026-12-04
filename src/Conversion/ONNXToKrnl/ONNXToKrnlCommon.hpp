@@ -849,18 +849,6 @@ int64_t computeSuitableSimdUnrollFactor(mlir::MemRefType memRefType,
     int64_t collapsedInnermostLoops, int64_t maxUnrollVL, bool canOverCompute,
     int64_t &simdLoopStaticTripCount);
 
-// Rough work of one element of a loop with this op mix, in
-// KrnlParallelCost::bodyCost's work units, from the target's per-op costs
-// (VectorMachineSupport::getWorkUnitsPerElement; by default 1 per group of up
-// to three simple ops, 10 per divide, square root, exp or log, 30 per erf, 50
-// per pow or trigonometric op), plus extraWorkPerElement (e.g. dlf16
-// conversions, about 1 each); at least 1. Loads and stores are not counted:
-// they overlap with the ops, in SIMD loops and in the scalar ones LLVM
-// vectorizes. An order of magnitude, as bodyCost asks for. Constants and
-// measurements: ParallelMachineSupport.hpp.
-int64_t estimateWorkPerElement(
-    const GenOpMix &mix, int64_t extraWorkPerElement = 0);
-
 // Compute a suitable SIMD Vector Length (totVL). If no SIMD is suitable,
 // return totVL = 1. Type determine the archVL for the given memRefType. Then
 // compute the average amount of SIMD operations given the mix of Generic

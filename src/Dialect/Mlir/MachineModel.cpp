@@ -2,39 +2,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//===-- ParallelMachineSupport.cpp - Parallel cost model constants --------===//
+//===------------ MachineModel.cpp - Cost model of the target ------------===//
 //
 // Copyright 2026 The IBM Research Authors.
 //
 // =============================================================================
 
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Debug.h"
-
-#include <iterator>
+#include "llvm/Support/ErrorHandling.h"
 
 #define DEBUG_TYPE "dialect_builder"
 
 namespace onnx_mlir {
 
 // =============================================================================
-// Handling of global parallel machine support pointer
+// Handling of global machine model pointer
 
-/*static*/ ParallelMachineSupport
-    *ParallelMachineSupport::globalParallelMachineSupport = nullptr;
+/*static*/ MachineModel *MachineModel::globalMachineModel = nullptr;
 
-/*static*/ void ParallelMachineSupport::setGlobalParallelMachineSupport(
-    const std::string &triple, const std::string &arch,
-    const std::string &cpu) {
-  // Recognize targets from the -march/-mcpu the user gave, as
-  // VectorMachineSupport does: IBM Z by its arch number, Apple silicon by an
-  // apple-m* arch (what -march=native gives on a Mac). Not from the default
-  // (host) triple, so a build without -march -- every lit test that does not
-  // pin a target -- gets the generic numbers on any host. A Mac
-  // cross-compiling with -march=z17 gets the z17 numbers, as it should.
+int64_t getMachineTargetIndex(const std::string &arch, const std::string &cpu) {
   int64_t zArchNum = getZArchNum(arch, cpu);
   bool isAppleArm = zArchNum < 0 && isAppleSiliconArch(arch);
   llvm::StringRef name = "generic";
@@ -44,22 +34,24 @@ namespace onnx_mlir {
     name = "z16/arch14";
   else if (isAppleArm)
     name = "apple-m*";
-  // The last entry, generic, is the fallback.
-  const ParallelTarget *target = &std::end(kParallelTargets)[-1];
-  for (const ParallelTarget &t : kParallelTargets)
-    if (name == t.name) {
-      target = &t;
-      break;
-    }
-  assert(name == target->name && "target name missing from kParallelTargets");
-  globalParallelMachineSupport = new ParallelMachineSupport(*target);
+  for (int64_t i = 0; i < kNumMachineTargets; ++i)
+    if (name == kMachineTargets[i].name)
+      return i;
+  llvm_unreachable("target name missing from kMachineTargets");
+}
+
+/*static*/ void MachineModel::setGlobalMachineModel(const std::string &triple,
+    const std::string &arch, const std::string &cpu) {
+  const MachineTarget *target =
+      &kMachineTargets[getMachineTargetIndex(arch, cpu)];
+  globalMachineModel = new MachineModel(*target);
 
   // Start from the target's own values, then let an explicitly given
   // command-line option win. A negative value means "not given": these
   // overrides are how a number stops being justified-by-argument and starts
   // being measured, per target, which is the only way the measurement means
   // anything.
-  ParallelTuning tuning = target->tuning;
+  ParallelTuning tuning = target->parallel;
   if (collapseMinParTripCountFloor >= 0)
     tuning.minParTripCountFloor = collapseMinParTripCountFloor;
   if (collapseMinAmortWork >= 0)
@@ -71,9 +63,9 @@ namespace onnx_mlir {
   if (parallelExpectedThreads > 0)
     tuning.expectedThreads = parallelExpectedThreads;
   assert(tuning.isValid() && "invalid parallel tuning after overrides");
-  globalParallelMachineSupport->tuning = tuning;
+  globalMachineModel->parallel = tuning;
 
-  LLVM_DEBUG(llvm::dbgs() << "use parallel tuning " << getArchName()
+  LLVM_DEBUG(llvm::dbgs() << "use machine model " << getTargetName()
                           << " for triple \"" << triple << "\" arch \"" << arch
                           << "\" cpu \"" << cpu << "\": minParTripCountFloor "
                           << tuning.minParTripCountFloor << ", minAmortWork "
@@ -84,11 +76,11 @@ namespace onnx_mlir {
                           << (parallelForkTestStatic ? "on" : "off") << "\n");
 }
 
-/*static*/ void ParallelMachineSupport::clearGlobalParallelMachineSupport() {
-  if (!globalParallelMachineSupport)
+/*static*/ void MachineModel::clearGlobalMachineModel() {
+  if (!globalMachineModel)
     return;
-  delete globalParallelMachineSupport;
-  globalParallelMachineSupport = nullptr;
+  delete globalMachineModel;
+  globalMachineModel = nullptr;
 }
 
 } // namespace onnx_mlir

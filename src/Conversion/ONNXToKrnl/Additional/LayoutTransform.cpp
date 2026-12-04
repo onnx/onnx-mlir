@@ -136,16 +136,21 @@ struct ONNXLayoutTransformOpLowering
     // bodyCost of modVal is large enough to license growth onto E1, and only
     // the site knows that E1 is a tiling artifact rather than work.
     //
-    // bodyCost is still modVal, and still load-bearing: one innermost iteration
-    // copies a whole tile, and at the default of 1 the growth guard would
-    // refuse even the {0, E1} group and drop the region onto E1 alone under an
-    // unknown entry count -- worse than emitting no collapse.
+    // bodyCost is still load-bearing: one innermost iteration copies a whole
+    // tile of modVal elements (vector loads and stores, inlined), plus ~4
+    // scalar ops for the two offsets, and at the default of 1 the growth guard
+    // would refuse even the {0, E1} group and drop the region onto E1 alone
+    // under an unknown entry count -- worse than emitting no collapse.
     //
     // rank is >= 2 here, so the claim is never empty; at rank 2 it admits one
     // level, no fusion is possible, and the site keeps today's behaviour.
     KrnlParallelPlan plan(loopDefs, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/rank, /*collapseLastExclusiveDim=*/E1,
-        {.minTripCount = 8, .bodyCost = workUnits(modVal)});
+        {.minTripCount = 8,
+            .bodyCost = WorkMix()
+                            .addScalar({{GenericOps::ScalarOnlyGop, 4}})
+                            .addSimd({{GenericOps::MemGop, 2}}, input.getType(),
+                                modVal)});
     if (enableParallel) {
       // TODO: may want to check if ub of rank makes sense here.
       plan.tryCreateParallel(

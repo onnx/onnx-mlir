@@ -105,17 +105,23 @@ struct ONNXScatterElementsOpLowering
     // element, so the `axis` level is excluded: it then runs sequentially
     // inside each parallel iteration, in its original order.
     //
-    // bodyCost 10: one innermost iteration loads an index, optionally
-    // normalizes it with a compare and a select, loads the update, and stores
-    // through a non-affine access function.
+    // bodyCost: one innermost iteration loads an index, normalizes it with a
+    // compare and a select, loads the update, and stores through a non-affine
+    // access function (~3 scalar ops of address arithmetic); a reduction also
+    // loads the output element and combines it with the update.
+    WorkMix scatterWork = WorkMix().addScalar(
+        {{GenericOps::CompareGop, 1}, {GenericOps::SelectGop, 1},
+            {GenericOps::ScalarOnlyGop, 3}, {GenericOps::MemGop, 3}});
     SmallVector<int64_t, 1> exclusiveDims;
-    if (reduction != "none")
+    if (reduction != "none") {
       exclusiveDims.emplace_back(axis);
+      scatterWork.addScalar(
+          {{GenericOps::ArithmeticGop, 1}, {GenericOps::MemGop, 1}});
+    }
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/updatesRank,
         /*collapseLastExclusiveDim=*/updatesRank,
-        {.minTripCount = 4, .bodyCost = workUnits(kWorkScalarIndexedBody)},
-        exclusiveDims);
+        {.minTripCount = 4, .bodyCost = scatterWork}, exclusiveDims);
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "scatterElements", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
