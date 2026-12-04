@@ -213,9 +213,10 @@ struct KrnlParallelCost {
   // unit, the rest unknown (one dynamic factor). A region entered a known
   // number of times then skips the per-entry fork test; once declared, each
   // entry must repay its fork cost (work per thread per entry >= forkCost).
-  // On z17 at 4 threads, an f32 stream of simple elementwise ops (~1.25 per
-  // value for a unary op, ~1.75 for a binary one: per vector of 4, the op and
-  // a load or store per array at 2 each) then needs ~12,000 to 17,000 values.
+  // On z17 at 4 threads, an f32 stream of simple elementwise ops (~1.75 per
+  // value for a unary op, ~2.5 for a binary one: per vector of 4, the op and
+  // a vector load or store per array at 3 each) then needs ~8,500 to 12,000
+  // values.
   //
   // This also covers a region entered repeatedly by a loop around the nest
   // that the site does not hand over: with its work declared, each entry must

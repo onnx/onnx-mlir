@@ -154,9 +154,9 @@ static int64_t indexRecoveryWork(IndexExpr tripCount) {
 // Pricing a body's work (KrnlParallelPlan.hpp, MachineModel.hpp).
 
 // Add `instructions` of `gop`, at the target's price per instruction.
-static void addInstructions(
-    TripCountProduct &work, GenericOps gop, int64_t instructions) {
-  int64_t price = MachineModel::getWorkPerInstruction(gop);
+static void addInstructions(TripCountProduct &work, GenericOps gop,
+    int64_t instructions, bool isVector = false) {
+  int64_t price = MachineModel::getWorkPerInstruction(gop, isVector);
   work.literalProduct = saturatingAdd(work.literalProduct,
       saturatingMul(std::max<int64_t>(0, instructions), price));
 }
@@ -179,7 +179,8 @@ WorkMix &WorkMix::addSimd(const GenOpMix &mix, Type type, int64_t len) {
                      ? VectorMachineSupport::getArchVectorLength(gop, type)
                      : 1;
     int64_t instructions = vl > 1 ? llvm::divideCeil(len, vl) : len;
-    addInstructions(*this, gop, saturatingMul(num, instructions));
+    addInstructions(
+        *this, gop, saturatingMul(num, instructions), /*isVector=*/vl > 1);
   }
   return *this;
 }

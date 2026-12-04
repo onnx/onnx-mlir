@@ -15,8 +15,8 @@
 //
 // Each Add flattens into one SIMD loop entered once, so it is parallel only if
 // one thread's share repays the fork cost (pinned to z17's 5,300 work units):
-// at 1.75 units per element (per vector of 4 f32: the add, two loads and a
-// store at 2 each), a thread needs about 3,000 elements. 8,192 elements pass
+// at 2.5 units per element (per vector of 4 f32: the add, two loads and a
+// store at 3 each), a thread needs about 2,100 elements. 8,192 elements pass
 // at 2 threads only; 16,384 pass at 2 and 4 threads, not at 8.
 
 func.func @small(%arg0: tensor<64x128xf32>, %arg1: tensor<64x128xf32>) -> tensor<64x128xf32> {

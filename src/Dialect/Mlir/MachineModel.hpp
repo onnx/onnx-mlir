@@ -54,7 +54,8 @@ namespace onnx_mlir {
 //
 //   work = sum over ops of instructions x price per instruction
 //          (MachineModel::getWorkPerInstruction: 1 for a simple op,
-//          more for a load or store, a divide, an erf, a call).
+//          more for a load or store, a divide, an erf, a call; a vector
+//          load or store costs more than a scalar one).
 //
 // A plain sum, with no account of instruction-level parallelism or of loads
 // overlapping with the ops: the model only has to place a region on the right
@@ -64,19 +65,25 @@ namespace onnx_mlir {
 //
 //===----------------------------------------------------------------------===//
 // Op prices: the work of one instruction of each generic op, in work units, a
-// SIMD instruction priced as its scalar counterpart (WorkMix counts how many
-// instructions a span takes: one per vector, or one per element for an op the
-// target does not vectorize). One digit of precision is enough.
+// SIMD instruction priced as its scalar counterpart except for loads and
+// stores, which move more bytes (WorkMix counts how many instructions a span
+// takes: one per vector, or one per element for an op the target does not
+// vectorize). One digit of precision is enough.
 
 // z17, from measurements per value (2026-11-23, sequential, f32, at ~0.1 ns per
 // work unit): Erf ~2.8 ns per value, SIMD on z, so ~110 per 4-wide
 // instruction; Pow ~12 ns and Sin ~10 ns per value, scalar library calls on
-// z. A load or store (MemGop): a streaming f32 copy ~0.13 ns per value (one
-// vector load and store per 4 values, ~2.6 each) and a strided scalar copy
-// ~0.34 ns per value (~1.7 each), so 2 for both. Divide, square root, exp, log
-// and a runtime call (CallGop) are estimates. Every enumerator is listed, with
-// no default, so a new GenericOps value must be priced here.
-inline constexpr int64_t z17WorkPerInstruction(GenericOps gop) {
+// z. A load or store (MemGop) costs more as a vector instruction, which moves
+// four times the bytes: onnx-mlir's SIMD Abs measured ~2.1 units per value
+// (2026-12-03, f32, a load, the op and a store per vector of 4), ReduceSum
+// ~1.1 (a load per vector) and the stick conversions ~1.7, so ~3 per vector
+// load or store; a scalar one is kept at 2 (scalar copies measured faster than
+// any per-load price explains, which points at LLVM vectorizing them). A
+// memcpy call's own cost (CallGop): ~1.1 ns measured, 12 units. An integer
+// divide: a dynamic index recovery (divide, multiply, subtract) measured ~33
+// units. Square root, exp and log are estimates. Every enumerator is listed,
+// with no default, so a new GenericOps value must be priced here.
+inline constexpr int64_t z17WorkPerInstruction(GenericOps gop, bool isVector) {
   switch (gop) {
   case GenericOps::ErfGop:
   case GenericOps::PowGop:
@@ -87,19 +94,19 @@ inline constexpr int64_t z17WorkPerInstruction(GenericOps gop) {
   case GenericOps::CeilDivGop:
   case GenericOps::FloorDivGop:
   case GenericOps::RemGop:
-    return 80; // An integer divide, ~40 cycles, never vectorized on z.
+    return 30; // An integer divide, never vectorized on z.
   case GenericOps::DivGop:
   case GenericOps::ExpGop:
   case GenericOps::LogGop:
   case GenericOps::SqrtGop:
     return 20;
   case GenericOps::CallGop:
-    return 30; // The call and its argument setup.
+    return 12; // The call and its argument setup.
   case GenericOps::MinMaxAcrossGop:
   case GenericOps::SumAcrossGop:
     return 4; // A few shuffle and op steps across the vector.
   case GenericOps::MemGop:
-    return 2; // A load or a store, streaming or strided alike (z17).
+    return isVector ? 3 : 2; // A load or a store.
   case GenericOps::AbsGop:
   case GenericOps::ArithmeticGop:
   case GenericOps::CeilGop:
@@ -224,7 +231,9 @@ struct ParallelTuning {
 
 struct MachineTarget {
   const char *name;
-  int64_t (*workPerInstruction)(GenericOps);
+  // Work of one instruction of an op; isVector: a SIMD instruction (one whose
+  // vector length for its type is above 1), which a target may price apart.
+  int64_t (*workPerInstruction)(GenericOps gop, bool isVector);
   ParallelTuning parallel;
 };
 
@@ -333,11 +342,12 @@ public:
 
   static std::string getTargetName() { return mm()->target->name; }
 
-  // Work of one instruction of `gop`, scalar or SIMD alike, in work units: 1
-  // for a simple op, more for a load or store, a divide, an erf or a call; 0
-  // for a metric.
-  static int64_t getWorkPerInstruction(GenericOps gop) {
-    return mm()->target->workPerInstruction(gop);
+  // Work of one instruction of `gop`, in work units: 1 for a simple op, more
+  // for a load or store, a divide, an erf or a call; 0 for a metric. isVector:
+  // a SIMD instruction, priced as its scalar counterpart except where the
+  // target says otherwise (a vector load or store).
+  static int64_t getWorkPerInstruction(GenericOps gop, bool isVector = false) {
+    return mm()->target->workPerInstruction(gop, isVector);
   }
 
   // The parallel-region model of the target, with any command-line override
