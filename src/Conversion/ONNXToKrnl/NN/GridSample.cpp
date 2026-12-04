@@ -414,15 +414,22 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
         // is order-independent and the collapse claim can be all of it: with
         // few channels, C x H_out (x W_out) still makes a wide region.
         //
-        // bodyCost 30: eight plan loads (four indices, four weights), four
-        // pixel gathers, a weighted sum and a store, ~21; zeros padding adds a
-        // mask load and the mask tests, ~34. The region
-        // is entered once per batch, a loop the plan does not see, so each
-        // entry must repay its own fork cost (mustRepayFork).
+        // bodyCost: eight plan loads (four indices, four weights), four pixel
+        // gathers with their address adds, a weighted sum and a store; zeros
+        // padding adds a mask load and a test and a select per tap. The region
+        // is entered once per batch, by the N loop around this nest, which the
+        // plan does not see; with its work declared, each entry must repay its
+        // own fork cost.
+        bool hasMask = paddingMode == "zeros";
+        WorkMix applyWork = WorkMix().addScalar({{GenericOps::FmaGop, 4},
+            {GenericOps::ScalarOnlyGop, 4}, {GenericOps::MemGop, 13}});
+        if (hasMask)
+          applyWork.addScalar({{GenericOps::LogicalGop, 4},
+              {GenericOps::SelectGop, 4}, {GenericOps::MemGop, 1}});
         KrnlParallelPlan plan(applyLoopDef, enableCollapse,
             /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/3,
             /*collapseLastExclusiveDim=*/3,
-            {.minTripCount = 4, .bodyCost = 30, .mustRepayFork = true});
+            {.minTripCount = 4, .bodyCost = applyWork});
         if (enableParallel) {
           plan.tryCreateParallel(create.krnl, op, "gridsample 2d bilinear opt",
               applyLbs, applyUbs);
@@ -512,6 +519,32 @@ static LogicalResult lowerGridSample2DBilinearOptimized(ONNXGridSampleOp op,
   return success();
 }
 
+// Work of one output element of a direct (unplanned) GridSample, for the
+// parallel bodyCost: `rank` grid coordinates loaded and unnormalized (two
+// fmas each) and converted to indices (rounded for nearest, floored with their
+// two fractions otherwise), then `numTaps` taps, each bounds-checked in every
+// dimension (two compares and a select) with ~1 scalar op of address
+// arithmetic per dimension and a gather, `weightFmas` fmas for the weights,
+// one fma per tap for the blend, and a store.
+static WorkMix gridSampleElementWork(
+    int64_t rank, int64_t numTaps, int64_t weightFmas) {
+  bool nearest = numTaps == 1;
+  GenOpMix mix;
+  mix[GenericOps::FmaGop] = 2 * rank + weightFmas + (nearest ? 0 : numTaps);
+  mix[GenericOps::ConversionGop] = rank;
+  if (nearest) {
+    mix[GenericOps::roundEvenGop] = rank;
+  } else {
+    mix[GenericOps::FloorGop] = rank;
+    mix[GenericOps::ArithmeticGop] = 2 * rank;
+  }
+  mix[GenericOps::CompareGop] = 2 * rank * numTaps;
+  mix[GenericOps::SelectGop] = numTaps;
+  mix[GenericOps::ScalarOnlyGop] = rank * numTaps;
+  mix[GenericOps::MemGop] = rank + numTaps + 1;
+  return WorkMix().addScalar(mix);
+}
+
 //===----------------------------------------------------------------------===//
 // 2D GridSample Lowering
 //===----------------------------------------------------------------------===//
@@ -552,14 +585,14 @@ static LogicalResult lowerGridSample2D(ONNXGridSampleOp op,
   // order-independent and any run of these levels may be collapsed: with a
   // small batch and few channels, N x C x H_out still makes a wide region.
   //
-  // bodyCost: one output element, by mode: nearest ~30 (two grid loads, the
-  // coordinate transforms, a rounding, bounds checks and a gather), bilinear
-  // ~70 (four taps with their bounds checks and address math, and the blend),
-  // cubic ~350 (eight weights, sixteen taps and the blend).
-  int64_t bodyCost = mode == "nearest" ? 30 : (mode == "cubic" ? 350 : 70);
+  // bodyCost: one output element, by mode: nearest is one tap, bilinear four
+  // taps, cubic sixteen taps and eight cubic weights of three fmas each.
+  int64_t numTaps = mode == "nearest" ? 1 : (mode == "cubic" ? 16 : 4);
+  int64_t weightFmas = mode == "cubic" ? 24 : 0;
   KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
       /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
-      {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+      {.minTripCount = 4,
+          .bodyCost = gridSampleElementWork(/*rank=*/2, numTaps, weightFmas)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 2d", lbs, ubs);
   }
@@ -736,12 +769,14 @@ static LogicalResult lowerGridSample3D(ONNXGridSampleOp op,
 
   // Parallelize outer loops (N, C, D_out), as in the 2-D case.
   //
-  // bodyCost: one output element, by mode: nearest ~35, trilinear ~130
-  // (eight taps with their bounds checks and address math, and the blend).
-  int64_t bodyCost = mode == "nearest" ? 35 : 130;
+  // bodyCost: one output element, by mode: nearest is one tap, trilinear
+  // eight taps.
+  int64_t numTaps = mode == "nearest" ? 1 : 8;
   KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
       /*parLastExclusiveDim=*/3, /*collapseLastExclusiveDim=*/3,
-      {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+      {.minTripCount = 4,
+          .bodyCost =
+              gridSampleElementWork(/*rank=*/3, numTaps, /*weightFmas=*/0)});
   if (enableParallel) {
     plan.tryCreateParallel(create.krnl, op, "gridsample 3d", lbs, ubs);
   }

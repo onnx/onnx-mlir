@@ -4,7 +4,7 @@
 
 //====-------- ProcessStickData.hpp.inc - Process Stick data --------------===//
 //
-// Copyright 2024-2025 The IBM Research Authors.
+// Copyright 2024-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -92,11 +92,14 @@ void IterateOverStickInputData(const BUILDER &b, mlir::Operation *op,
     // TODO: may want to check if ub of rank makes sense here.
     // Its ok here even to partition rank-1, included in (0..rank(, because
     // rank-1 is tiled. So we are still dealing with multiple of sticks.
-    // One iteration converts one stick of 64 values, about 1 work unit per
-    // value (z17: ~0.65 measured, loads and stores included). Small tensors are
-    // entered once for little work, so the region must repay its fork cost.
+    // One iteration converts one stick of 64 values between dlf16 and f32,
+    // a load and a store per vector. Small tensors are entered once for little
+    // work, so the region must repay its fork cost.
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ rank,
-        {.minTripCount = 8, .bodyCost = stickLen, .mustRepayFork = true});
+        {.minTripCount = 8,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}},
+                f32Type, stickLen)});
     parId = plan.findParallelDim(
         op, "compiler-generated stickify", tiledLbs, tiledUbs);
     if (parId == NO_PAR_FOUND)

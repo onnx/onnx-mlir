@@ -132,11 +132,32 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     DimsExpr lbs(rowRank, LitIE(0)), ubs;
     for (int64_t d = 0; d < rowRank; ++d)
       ubs.emplace_back(create.krnlIE.getShapeAsDim(indices, d));
+    // bodyCost: one row loads its k index values, normalizes each with a
+    // compare, an add and a select when they may be negative, and folds them
+    // into the row offset (~2 scalar ops each, plus 2). It then streams its S
+    // elements with SIMD: load the update and store the output, and with a
+    // reduction also load the output and combine.
+    GenOpMix rowScalarOps = {
+        {GenericOps::MemGop, k}, {GenericOps::ScalarOnlyGop, 2 * k + 2}};
+    if (indicesMayBeNegative) {
+      rowScalarOps[GenericOps::CompareGop] += k;
+      rowScalarOps[GenericOps::SelectGop] += k;
+      rowScalarOps[GenericOps::ScalarOnlyGop] += k;
+    }
+    GenOpMix sliceOps = {{GenericOps::MemGop, 2}};
+    if (reduction != "none") {
+      GenericOps combineGop = reduction == "mul" ? GenericOps::MulGop
+                              : (reduction == "max" || reduction == "min")
+                                  ? GenericOps::MinMaxGop
+                                  : GenericOps::ArithmeticGop;
+      sliceOps = {{GenericOps::MemGop, 3}, {combineGop, 1}};
+    }
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/rowRank, /*collapseLastExclusiveDim=*/rowRank,
         {.minTripCount = 4,
-            .bodyCost = std::max<int64_t>(10, S + 3 * k),
-            .mustRepayFork = true});
+            .bodyCost = WorkMix()
+                            .addScalar(rowScalarOps)
+                            .addSimd(sliceOps, elementType, S)});
     // No reduction: guaranteed to have distinct output rows. If actual
     // reduction, we may have duplicate output rows, so the nest stays
     // sequential.
@@ -272,18 +293,22 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     // iterations of the leading (q-1) loops may read-modify-write the same
     // output element, so the nest stays sequential.
     //
-    // bodyCost 2 + 3 k (at least 10): one innermost iteration loads k index
-    // values and normalizes each with a compare and a select, loads the
-    // update, and stores through a non-affine access function. k, the index
-    // depth, is indices.shape[-1], derived from the ranks when that dim is
-    // dynamic (getIndexDepth).
+    // bodyCost: one innermost iteration loads k index values and normalizes
+    // each with a compare and a select, folds them into an offset (~2 scalar
+    // ops each, plus 2), loads the update, and stores through a non-affine
+    // access function. k, the index depth, is indices.shape[-1], derived from
+    // the ranks when that dim is dynamic (getIndexDepth).
     bool parallelizable = (reduction == "none");
     int64_t indexDepth = getIndexDepth(indicesType, dataRank, updatesRank);
-    int64_t bodyCost = std::max<int64_t>(10, 2 + 3 * indexDepth);
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/updatesRank,
         /*collapseLastExclusiveDim=*/updatesRank,
-        {.minTripCount = 4, .bodyCost = bodyCost, .mustRepayFork = true});
+        {.minTripCount = 4,
+            .bodyCost =
+                WorkMix().addScalar({{GenericOps::CompareGop, indexDepth},
+                    {GenericOps::SelectGop, indexDepth},
+                    {GenericOps::ScalarOnlyGop, 2 * indexDepth + 2},
+                    {GenericOps::MemGop, indexDepth + 2}})});
     if (enableParallel && parallelizable)
       plan.tryCreateParallel(create.krnl, op, "scatterND", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,

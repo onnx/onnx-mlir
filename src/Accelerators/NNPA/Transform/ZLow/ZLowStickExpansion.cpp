@@ -4,7 +4,7 @@
 
 //===--- ZLowStickExpansion.cpp - ZLow Stick/Unstick Expansion Patterns ---===//
 //
-// Copyright 2024-2025 The IBM Research Authors.
+// Copyright 2024-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -28,6 +28,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "src/Accelerators/NNPA/Compiler/NNPACompilerOptions.hpp"
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickData.hpp"
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ZHighToZLow.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZHigh/ZHighOps/ShapeHelper.hpp"
@@ -269,9 +270,11 @@ public:
     // Values for saturation.
     Value vecDlf16Min, vecDlf16Max;
     if (saturation) {
-      Value dlf16Min = create.math.constant(f32Type, DLF16_MIN);
+      // Saturation limit: DLF16_MAX unless --nnpa-saturation asks for less.
+      float limit = getNNPASaturationLimit();
+      Value dlf16Min = create.math.constant(f32Type, -limit);
       vecDlf16Min = create.vec.broadcast(vecF32Type, dlf16Min);
-      Value dlf16Max = create.math.constant(f32Type, DLF16_MAX);
+      Value dlf16Max = create.math.constant(f32Type, limit);
       vecDlf16Max = create.vec.broadcast(vecF32Type, dlf16Max);
     }
 
@@ -312,12 +315,16 @@ public:
     assert(totVL <= 64 && "bad unroll");
 
     // Parallel... One iteration stickifies one tile of 64 values: conversion
-    // and saturation, about 1 work unit per value (z17: ~0.7 measured, loads
-    // and stores included). Small tensors are entered once for little work,
-    // so the region must repay its fork cost.
+    // from f32 and saturation (a min and a max), a load and a store per
+    // vector. Small tensors are entered once for little work, so the region
+    // must repay its fork cost.
     auto plan = KrnlParallelPlan::noCollapse(loopDefs, /*first*/ 0,
         /*last excl*/ rank,
-        {.minTripCount = 8, .bodyCost = 64, .mustRepayFork = true});
+        {.minTripCount = 8,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::ConversionGop, 1}, {GenericOps::MinMaxGop, 2},
+                    {GenericOps::MemGop, 2}},
+                rewriter.getF32Type(), /*len=*/64)});
     if (enableParallel) {
       // TODO: may want to check if ub of rank makes sense here.
       plan.tryCreateParallel(

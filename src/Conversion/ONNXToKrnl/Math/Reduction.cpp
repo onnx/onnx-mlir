@@ -4,7 +4,7 @@
 
 //===-------------- Reduction.cpp - Lowering Reduction Ops ----------------===//
 //
-// Copyright 2019-2024 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -436,15 +436,18 @@ bool emitFullSIMDReductionFor(ConversionPatternRewriter &rewriter, Location loc,
           canOverCompute, simdLoopStaticTripCount, simdOnly);
   // Test if loop trip count is long enough for a parallel execution.
   if (enableParallel) {
-    // The bound is in elements, the whole flattened input entered once, so the
-    // region must repay its fork cost: bodyCost is one element's work, the
-    // reduction ops (accumulated in registers).
+    // The bound is in SIMD iterations of totVL elements, the whole flattened
+    // input entered once, so the region must repay its fork cost: bodyCost is
+    // one SIMD iteration, the reduction ops over the span (accumulated in
+    // registers) and a vector load of the input.
     auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
-        {.minTripCount = 32 * totVL,
-            .bodyCost = estimateWorkPerElement(mix),
-            .mustRepayFork = true});
-    if (plan.findParallelDim(op, "simd reduction to one element", {lb}, {ub}) ==
-        NO_PAR_FOUND)
+        {.minTripCount = 32,
+            .bodyCost =
+                WorkMix()
+                    .addSimd(mix, elementType, totVL)
+                    .addSimd({{GenericOps::MemGop, 1}}, elementType, totVL)});
+    if (plan.findParallelDim(op, "simd reduction to one element", {lb}, {ub},
+            /*innermostStep=*/totVL) == NO_PAR_FOUND)
       enableParallel = false;
   }
   if (!enableParallel) {

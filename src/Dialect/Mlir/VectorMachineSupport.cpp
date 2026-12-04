@@ -13,6 +13,7 @@
 
 #include "mlir/IR/BuiltinTypes.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/TargetParser/X86TargetParser.h"
 
 #include <algorithm>
 
@@ -38,10 +39,11 @@ namespace onnx_mlir {
     globalVectorMachineSupport = new ZArch13VectorMachineSupport();
   } else if (zArchNum == 14) {
     globalVectorMachineSupport = new ZArch14VectorMachineSupport();
-  } else if (zArchNum == 15) {
+  } else if (zArchNum >= 15) {
     globalVectorMachineSupport = new ZArch15VectorMachineSupport();
-    // Intel uses arch
-  } else if (arch.compare("x86-64") == 0) {
+    // Intel uses arch, and arch=native returns a CPU name such as znver3.
+  } else if (llvm::X86::parseArchX86(arch, /*Only64Bit=*/true) !=
+             llvm::X86::CK_None) {
     // Intel arch
     if (cpu.compare("skylake") == 0 && attr.compare("avx2") == 0)
       globalVectorMachineSupport = new AVX2x86VectorMachineSupport();
@@ -50,8 +52,7 @@ namespace onnx_mlir {
       globalVectorMachineSupport = new SSE42x86VectorMachineSupport();
     // Arm uses arch, and arch=native returns apple-mXXX.
   } else if (arch.compare("aarch64") == 0 || arch.compare("arm64") == 0 ||
-             arch.compare("apple-m1") == 0 || arch.compare("apple-m2") == 0 ||
-             arch.compare("apple-m3") == 0 || arch.compare("apple-m4") == 0) {
+             isAppleSiliconArch(arch)) {
     // Arm arch
     globalVectorMachineSupport = new NeonVectorMachineSupport();
   } else {
@@ -159,7 +160,9 @@ int64_t ZArch14VectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -246,7 +249,9 @@ int64_t SSE42x86VectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; //// 1 - 16 byte operations.
@@ -343,7 +348,9 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -420,34 +427,5 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
 
 // =============================================================================
 // Support for Generic Operation Mix
-
-GenOpMix computeGenOpMixUnion(const GenOpMix &mix1, const GenOpMix &mix2) {
-  GenOpMix u;
-  // Pick ops from the first mix.
-  for (auto pair : mix1) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    u[genOp] = num;
-  }
-  // Merge entries from the second mix.
-  for (auto pair : mix2) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    if (u.find(genOp) != u.end()) {
-      // Merge the 2 operation counts/metrics.
-      if (genOp == GenericOps::EstimatedVectorRegisterPressure) {
-        // For register pressure, pick the max of both.
-        u[genOp] = std::max(u[genOp], num);
-      } else {
-        // For operation count, use the sum of both
-        u[genOp] += num;
-      }
-    } else {
-      // First time we have this.
-      u[genOp] = num;
-    }
-  }
-  return u;
-}
 
 } // namespace onnx_mlir
