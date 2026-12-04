@@ -22,7 +22,7 @@
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/DialectBuilder.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Dialect/ONNX/OnnxElementsAttrBuilder.hpp"
 
@@ -711,33 +711,6 @@ bool isOverComputeSafe(Operation *op) {
 }
 
 // New style.
-int64_t estimateWorkPerElement(
-    const GenOpMix &mix, int64_t extraWorkPerElement) {
-  int64_t work = extraWorkPerElement;
-  int64_t simpleOps = 0;
-  for (auto [gop, count] : mix) {
-    if (gop >= GenericOps::LastGop)
-      continue; // A metric, not an operation.
-    bool veryExpensive =
-        gop == GenericOps::PowGop || gop == GenericOps::TrigGop ||
-        gop == GenericOps::TrigArcGop || gop == GenericOps::TrigHyperbolicGop;
-    bool expensive = gop == GenericOps::DivGop || gop == GenericOps::SqrtGop ||
-                     gop == GenericOps::ExpGop || gop == GenericOps::LogGop;
-    if (veryExpensive)
-      work += 50 * count;
-    else if (gop == GenericOps::ErfGop)
-      work += 30 * count; // Measured 14, but compute-bound: pays off sooner.
-    else if (expensive)
-      work += 10 * count;
-    else
-      simpleOps += count;
-  }
-  // Up to three simple ops issue together: z17 measured ~1 per value for one
-  // to three of them (Abs, Relu, PRelu, Greater with a Cast).
-  work += (simpleOps + 2) / 3;
-  return std::max<int64_t>(1, work);
-}
-
 int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
     int64_t collapsedInnermostLoops, GenOpMix &genOps, bool canOverCompute,
     int64_t &simdLoopStaticTripCount, bool &simdOnly) {
@@ -1141,16 +1114,20 @@ void emitMemcpy(PatternRewriter &rewriter, Location loc, Operation *op,
       getMemRefEltSizeInBytes(mlir::cast<MemRefType>(src.getType()));
   // A parallel copy is split into chunks, one memcpy each; the gate and the
   // chunk size are per target (ParallelTuning).
-  const ParallelTuning &tune = ParallelMachineSupport::getTuning();
+  const ParallelTuning &tune = MachineModel::getParallelTuning();
   int64_t chunkElems = std::max<int64_t>(1, tune.memcpyChunkBytes / eltBytes);
   IndexExpr numChunks = numElems.ceilDiv(chunkElems);
   auto emitParallelCopy = [&](const KrnlBuilder &createKrnl) {
     ValueRange loopDef = createKrnl.defineLoops(1);
     DimsExpr lbs = {LitIE(0)}, ubs = {numChunks};
-    // bodyCost: one iteration copies a chunk of chunkElems elements.
+    // bodyCost: one iteration is a memcpy of a chunk, read and written.
     auto plan = KrnlParallelPlan::noCollapse(loopDef,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/1,
-        {.minTripCount = 2, .bodyCost = chunkElems});
+        {.minTripCount = 2,
+            .bodyCost = WorkMix()
+                            .addScalar({{GenericOps::CallGop, 1}})
+                            .addSimd({{GenericOps::MemGop, 2}}, src.getType(),
+                                chunkElems)});
     plan.tryCreateParallel(createKrnl, op, msg, lbs, ubs);
     createKrnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
         [&](const KrnlBuilder &createKrnl, ValueRange loopInd) {

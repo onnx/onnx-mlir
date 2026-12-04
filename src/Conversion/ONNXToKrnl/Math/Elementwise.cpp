@@ -4,7 +4,7 @@
 
 //===---------------- Elementwise.cpp - Elementwise Ops -------------------===//
 //
-// Copyright 2019-2025 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -107,6 +107,17 @@ Value allocOrReuse(MemRefBuilder &create, Operation *op,
 
 // =============================================================================
 // Template for functions that can be used as is
+
+// Loads and stores of one element of an elementwise loop, for its parallel
+// bodyCost: a load per operand that is not a single element (a scalar stays
+// in a register), and the store of the output.
+static GenOpMix elementwiseMemOps(ValueRange operands) {
+  int64_t numArrays = 1;
+  for (Value oper : operands)
+    if (!isNoneValue(oper) && !hasOneElement(oper))
+      ++numArrays;
+  return {{GenericOps::MemGop, numArrays}};
+}
 
 template <typename Op>
 static void CheckIfCustomScalarOpIsSupported(Type elementType) {
@@ -1581,21 +1592,20 @@ static LogicalResult getPartiallyFlattenedSimdCode(
   // never reaches it. Both windows stop at the top two levels, as in the other
   // migrated sites, which keeps index recovery to a single divide.
   //
-  // bodyCost: one outer iteration runs the whole flattened SIMD loop, its
-  // trip count times one element's work (the op mix). When the trip count is
-  // dynamic, assume one vector: the least the loop does, so a group is never
-  // grown on the strength of a guess; that dynamic size is invisible to the
-  // decision, so only a literal one opts in to the fork-cost test.
+  // bodyCost: one outer iteration runs the whole flattened SIMD loop over
+  // simdUb values: the op mix, a vector load per operand array and a store.
+  // A dynamic simdUb counts as a dynamic size, so the fork-cost test gives it
+  // the benefit of the doubt.
   GenOpMix mix = getGenOpMix<OP_TYPE>(outputElementType, op);
-  int64_t workPerElement = estimateWorkPerElement(mix);
+  GenOpMix memOps = elementwiseMemOps(flatOperands);
   int64_t parLevels = std::min(outerLoopRank, (int64_t)2);
   KrnlParallelPlan plan(loopDef, enableCollapse,
       /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
       /*collapseLastExclusiveDim=*/parLevels,
       {.minTripCount = 4,
-          .bodyCost =
-              (simdUb.isLiteral() ? simdUb.getLiteral() : VL) * workPerElement,
-          .mustRepayFork = simdUb.isLiteral()});
+          .bodyCost = WorkMix()
+                          .addSimd(mix, outputElementType, simdUb)
+                          .addSimd(memOps, outputElementType, simdUb)});
   if (enableParallel) {
     // Prefer an outer loop whenever there is one, including a single outer
     // loop (e.g. [1, S] - [S, 1] -> [S, S], where only the innermost dim
@@ -1613,17 +1623,18 @@ static LogicalResult getPartiallyFlattenedSimdCode(
       // SIMD loop's, which forLoopIE defines internally -- no loop ref of ours
       // describes it.
       //
-      // The bound is in elements, a whole flattened tensor entered once, so
-      // the region must repay its fork cost: bodyCost is one element's work,
-      // from the op mix.
+      // The bound is in SIMD iterations of VL elements, a whole flattened
+      // tensor entered once, so the region must repay its fork cost: bodyCost
+      // is one SIMD iteration's work.
       auto simdPlan = KrnlParallelPlan::noLoopRefs(/*first*/ 0,
           /*last excl*/ 1,
-          {.minTripCount = VL * 32,
-              .bodyCost = workPerElement,
-              .mustRepayFork = true});
+          {.minTripCount = 32,
+              .bodyCost = WorkMix()
+                              .addSimd(mix, outputElementType, VL)
+                              .addSimd(memOps, outputElementType, VL)});
       if (simdPlan.findParallelDim(op,
               "inner-loop of elementwise simd partially flattened", {zero},
-              {simdUb}) != NO_PAR_FOUND)
+              {simdUb}, /*innermostStep=*/VL) != NO_PAR_FOUND)
         useParallelInSimdLoop = true;
     }
   }
@@ -1760,9 +1771,10 @@ public:
 
   bool isFusibleListEmpty() { return fusibleOps.size() == 0; }
 
-  // Work per element of the fused ops, in KrnlParallelCost::bodyCost's units:
-  // each op's mix (estimateWorkPerElement).
-  int64_t fusedOpsWork() const;
+  // Op mix of one element of the fused ops, for the parallel bodyCost: the
+  // union of each op's mix (they compute in registers, so no loads or stores
+  // beyond the producer's).
+  GenOpMix fusedOpsMix() const;
 
   // The final output type after fusion.
   // The element type of an elementwise op may be different from its inputs.
@@ -1786,14 +1798,14 @@ private:
   llvm::SmallVector<EmitScalarFunc, 2> fuseEmitFuctions;
 }; // End of OpFusionHelper Declaration
 
-int64_t OpFusionHelper::fusedOpsWork() const {
-  int64_t work = 0;
+GenOpMix OpFusionHelper::fusedOpsMix() const {
+  GenOpMix mix;
   for (Operation *fusedOp : fusibleOps) {
     Type elementType = getElementTypeOrSelf(fusedOp->getResult(0).getType());
-    work += estimateWorkPerElement(
-        getGenOpMixForElementwiseOp(elementType, fusedOp));
+    mix = computeGenOpMixUnion(
+        mix, getGenOpMixForElementwiseOp(elementType, fusedOp));
   }
-  return work;
+  return mix;
 }
 
 // Check a node with type T is fusible or not.
@@ -2251,16 +2263,18 @@ struct ONNXElementwiseUnaryOpLowering
       // levels and never includes the innermost one: a group there would
       // recover indices with a divide per element.
       //
-      // bodyCost: one element, the op's mix plus the fused consumers (loads
-      // and stores overlap with them; LLVM vectorizes these loops).
-      int64_t scalarWork =
-          estimateWorkPerElement(
-              getGenOpMix<ElementwiseUnaryOp>(outputElementType, op)) +
-          opFusionHelper.fusedOpsWork();
+      // bodyCost: one element, the op's mix plus the fused consumers, a load
+      // per operand array and a store, counted as scalar code (LLVM may
+      // vectorize these loops, which only makes them cheaper).
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4,
+              .bodyCost = WorkMix()
+                              .addScalar(getGenOpMix<ElementwiseUnaryOp>(
+                                  outputElementType, op))
+                              .addScalar(opFusionHelper.fusedOpsMix())
+                              .addScalar(elementwiseMemOps(operands))});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise unary not simdized", lbs, ubs);
@@ -2447,16 +2461,18 @@ struct ONNXElementwiseBinaryOpLowering
       // levels and never includes the innermost one: a group there would
       // recover indices with a divide per element.
       //
-      // bodyCost: one element, the op's mix plus the fused consumers (loads
-      // and stores overlap with them; LLVM vectorizes these loops).
-      int64_t scalarWork =
-          estimateWorkPerElement(
-              getGenOpMix<ElementwiseBinaryOp>(outputElementType, op)) +
-          opFusionHelper.fusedOpsWork();
+      // bodyCost: one element, the op's mix plus the fused consumers, a load
+      // per operand array and a store, counted as scalar code (LLVM may
+      // vectorize these loops, which only makes them cheaper).
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4,
+              .bodyCost = WorkMix()
+                              .addScalar(getGenOpMix<ElementwiseBinaryOp>(
+                                  outputElementType, op))
+                              .addScalar(opFusionHelper.fusedOpsMix())
+                              .addScalar(elementwiseMemOps(operands))});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise binary not simdized", lbs, ubs);
@@ -2635,17 +2651,19 @@ struct ONNXElementwiseVariadicOpLowering
       // recover indices with a divide per element.
       //
       // bodyCost: one element, the op's mix once per pair of inputs, plus the
-      // fused consumers (loads and stores overlap with them).
+      // fused consumers, a load per operand array and a store, counted as
+      // scalar code.
       int64_t numInputs = op->getNumOperands();
-      int64_t scalarWork =
-          estimateWorkPerElement(
-              getGenOpMix<ElementwiseVariadicOp>(outputElementType, op)) *
-              std::max<int64_t>(1, numInputs - 1) +
-          opFusionHelper.fusedOpsWork();
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = scalarWork, .mustRepayFork = true});
+          {.minTripCount = 4,
+              .bodyCost = WorkMix()
+                              .addScalar(getGenOpMix<ElementwiseVariadicOp>(
+                                             outputElementType, op),
+                                  std::max<int64_t>(1, numInputs - 1))
+                              .addScalar(opFusionHelper.fusedOpsMix())
+                              .addScalar(elementwiseMemOps(operands))});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "elementwise variable not simdized", lbs, ubs);
@@ -2769,11 +2787,15 @@ struct ONNXWhereOpLowering : public ConversionPattern {
       // levels and never includes the innermost one: a group there would
       // recover indices with a divide per element.
       //
-      // bodyCost 1: one element, a select (loads and stores overlap with it).
+      // bodyCost: one element, a select, a load per operand array and a
+      // store.
       KrnlParallelPlan plan(loopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
           /*collapseLastExclusiveDim=*/std::min(outputRank - 1, (int64_t)2),
-          {.minTripCount = 4, .bodyCost = 1, .mustRepayFork = true});
+          {.minTripCount = 4,
+              .bodyCost = WorkMix()
+                              .addScalar({{GenericOps::SelectGop, 1}})
+                              .addScalar(elementwiseMemOps(operands))});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "where op not simdized", lbs, ubs);

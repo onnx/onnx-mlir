@@ -1,6 +1,6 @@
-// RUN: onnx-mlir-opt --parallel-must-repay-fork=false --march=arm64 --shape-inference --fusion-op-transform --convert-onnx-to-krnl="enable-simd=true enable-parallel=true" %s -split-input-file | FileCheck %s
-// RUN: onnx-mlir-opt --parallel-must-repay-fork=false --march=arm64 --shape-inference --fusion-op-transform --convert-onnx-to-krnl="enable-simd=true enable-parallel=true enable-collapse=false" %s -split-input-file | FileCheck %s --check-prefix=NOCOLLAPSE
-// --parallel-must-repay-fork=false: these small static shapes pin the
+// RUN: onnx-mlir-opt --parallel-fork-test-static=false --march=arm64 --shape-inference --fusion-op-transform --convert-onnx-to-krnl="enable-simd=true enable-parallel=true" %s -split-input-file | FileCheck %s
+// RUN: onnx-mlir-opt --parallel-fork-test-static=false --march=arm64 --shape-inference --fusion-op-transform --convert-onnx-to-krnl="enable-simd=true enable-parallel=true enable-collapse=false" %s -split-input-file | FileCheck %s --check-prefix=NOCOLLAPSE
+// --parallel-fork-test-static=false: these small static shapes pin the
 // parallel and collapse code; by default most no longer repay a fork and stay
 // sequential.
 

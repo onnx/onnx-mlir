@@ -18,6 +18,7 @@
 #include "llvm/TargetParser/X86TargetParser.h"
 
 #include <filesystem>
+#include <iterator>
 #include <sstream>
 
 #include "ExternalUtil.hpp"
@@ -25,7 +26,7 @@
 #include "onnx-mlir/Compiler/OMCompilerTypes.h"
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Compiler/JsonConfigObject.hpp"
-#include "src/Dialect/Mlir/ParallelMachineSupport.hpp"
+#include "src/Dialect/Mlir/MachineModel.hpp"
 
 #define DEBUG_TYPE "compiler_options"
 
@@ -98,7 +99,7 @@ int64_t collapseMinParTripCountFloor;                  // common for both
 int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
 int64_t parallelForkCost;                              // common for both
-bool parallelMustRepayFork;                            // common for both
+bool parallelForkTestStatic;                           // common for both
 bool disableGemmSmallN;                                // common for both
 int64_t parallelExpectedThreads = -1;                  // onnx-mlir only;
                                                        // set by --parallel=<N>
@@ -746,32 +747,49 @@ static llvm::cl::opt<bool, true> onnxOpTransformReportOpt(
 // parsed in the callback, because llvm::cl::parser<long> is final on Linux.
 //
 // The help text lists each target's default thread count from the tuning
-// constants of ParallelMachineSupport.hpp (header only: that library links
-// this one), so it follows them when a target is retuned. Built before the
+// table of MachineModel.hpp (header only: that library links this
+// one), so it follows it when a target is added or retuned. Built before the
 // option, in this translation unit, so it outlives it.
-static const std::string parallelOptHelp =
-    "Enable parallelization (default: off).\n"
-    "--parallel enables it; --parallel=<N> (N > 0) also has the\n"
-    "compile-time parallel decisions assume N threads instead of the\n"
-    "target's default (z17: " +
-    std::to_string(kZ17ParallelTuning.expectedThreads) +
-    ", apple-arm: " + std::to_string(kAppleArmParallelTuning.expectedThreads) +
-    ", other targets: " +
-    std::to_string(kGenericParallelTuning.expectedThreads) +
-    ";\nthe target comes from -march, not the host). The run-time thread\n"
-    "count is still set by OMP_NUM_THREADS; --parallel=0 disables it.";
+static std::string buildParallelOptHelp() {
+  std::string defaults;
+  for (const MachineTarget &target : kMachineTargets) {
+    if (!defaults.empty())
+      defaults += ", ";
+    defaults += std::string(target.name) + ": " +
+                std::to_string(target.parallel.expectedThreads);
+  }
+  return "Enable parallelization (default: off).\n"
+         "--parallel or --parallel=true enables it; --parallel=<N> (N >= 2)\n"
+         "also has the compile-time parallel decisions assume N threads\n"
+         "instead of the target's default (" +
+         defaults +
+         ";\nthe target comes from -march, not the host). The run-time thread\n"
+         "count is still set by OMP_NUM_THREADS. --parallel=false or\n"
+         "--parallel=0 disables it.";
+}
+static const std::string parallelOptHelp = buildParallelOptHelp();
 static llvm::cl::opt<std::string> enableParallelOpt("parallel",
     llvm::cl::desc(parallelOptHelp), llvm::cl::value_desc("N"),
     llvm::cl::ValueOptional, llvm::cl::callback([](const std::string &arg) {
+      // true / false as for the former boolean option; 0 is false; N >= 2 is a
+      // thread count. 1 is rejected rather than given a meaning: "parallel on
+      // one thread" is neither on nor off.
       int64_t threads = 0;
-      if (!arg.empty() &&
-          (llvm::StringRef(arg).getAsInteger(10, threads) || threads < 0)) {
-        llvm::errs() << "onnx-mlir: --parallel expects a thread count, got '"
+      if (arg.empty() || arg == "true") {
+        enableParallel = true;
+      } else if (arg == "false" || arg == "0") {
+        enableParallel = false;
+      } else if (!llvm::StringRef(arg).getAsInteger(10, threads) &&
+                 threads >= 2) {
+        enableParallel = true;
+      } else {
+        llvm::errs() << "onnx-mlir: --parallel expects true, false or a "
+                        "thread count N >= 2 (--parallel=false disables), "
+                        "got '"
                      << arg << "'\n";
         exit(1);
       }
-      enableParallel = arg.empty() || threads > 0;
-      parallelExpectedThreads = threads > 0 ? threads : -1;
+      parallelExpectedThreads = threads >= 2 ? threads : -1;
     }),
     llvm::cl::cat(OnnxMlirOptions));
 
@@ -794,7 +812,7 @@ static llvm::cl::opt<bool, true> disableOMPNowaitOpt("disable-omp-nowait",
     llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
 
 // Overrides for the target-derived parallel cost model constants; see
-// src/Dialect/Mlir/ParallelMachineSupport.hpp for what each one means. A
+// src/Dialect/Mlir/MachineModel.hpp for what each one means. A
 // negative value, the default, means "use the target's own value". These are
 // common to both drivers on purpose: the lit tests that pin down a collapse
 // decision run under onnx-mlir-opt, which sees only the common and opt
@@ -810,8 +828,9 @@ static llvm::cl::opt<int64_t, true> collapseMinParTripCountFloorOpt(
 static llvm::cl::opt<int64_t, true> collapseMinAmortWorkOpt(
     "collapse-min-amort-work",
     llvm::cl::desc(
-        "Smallest number of elements one fused iteration must cover for\n"
-        "an index rematerialization chain to stay amortized (default=-1,\n"
+        "Smallest amount of work, in work units, one fused iteration must\n"
+        "cover for an index rematerialization chain to stay amortized\n"
+        "(default=-1,\n"
         "meaning use the target's own value)."),
     llvm::cl::location(collapseMinAmortWork), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
@@ -827,19 +846,20 @@ static llvm::cl::opt<int64_t, true> collapseMaxForkCountOpt(
 static llvm::cl::opt<int64_t, true> parallelForkCostOpt("parallel-fork-cost",
     llvm::cl::desc(
         "Cost of entering one parallel region, in work units (about one\n"
-        "simple vector element operation each). A region under a loop with\n"
+        "simple instruction each, scalar or SIMD). A region under a loop with\n"
         "a dynamic trip count is only placed when its work per entry repays\n"
         "this cost (default=-1, meaning use the target's own value)."),
     llvm::cl::location(parallelForkCost), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
-static llvm::cl::opt<bool, true> parallelMustRepayForkOpt(
-    "parallel-must-repay-fork",
+static llvm::cl::opt<bool, true> parallelForkTestStaticOpt(
+    "parallel-fork-test-static",
     llvm::cl::desc(
-        "Honor the sites that require every parallel region entry to repay\n"
-        "its fork cost even with a known entry count (default=true). Set to\n"
-        "false to compare against the placement without that test."),
-    llvm::cl::location(parallelMustRepayFork), llvm::cl::init(true),
+        "Require every parallel region entry to repay its fork cost, even\n"
+        "with a known entry count, at sites that estimate their work\n"
+        "(default=true). Set to false to compare against the placement\n"
+        "without that test."),
+    llvm::cl::location(parallelForkTestStatic), llvm::cl::init(true),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
 static llvm::cl::opt<bool, true> disableGemmSmallNOpt("disable-gemm-small-n",
@@ -1293,6 +1313,10 @@ int64_t getZArchNum(const std::string &arch, const std::string cpu) {
   if (num == -1)
     num = decodeZArchNum(cpu);
   return num;
+}
+
+bool isAppleSiliconArch(const std::string &arch) {
+  return llvm::StringRef(arch).starts_with("apple-m");
 }
 
 std::string getTargetArchOption(bool forLLVMToolchain) {
