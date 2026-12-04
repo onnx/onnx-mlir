@@ -100,7 +100,13 @@ std::string getOnnxMlirCommitVersion() {
 #if defined(ONNX_MLIR_PRODUCT_VERSION)
   os << getProductFullVersion();
 #else
-  std::string onnxMlirCommit = getOnnxMlirCommit();
+  // Prefer the build-time revision (VCSVersion.inc, regenerated whenever git
+  // HEAD moves) over the configure-time ONNX_MLIR_SHA.
+  std::string onnxMlirCommit = getOnnxMlirRevision();
+  if (onnxMlirCommit.empty())
+    onnxMlirCommit = getOnnxMlirCommit();
+  else
+    onnxMlirCommit = onnxMlirCommit.substr(0, 9); // Match short-hash format.
   os << "onnx-mlir version " ONNX_MLIR_VERSION << ' ' << '(' << onnxMlirCommit
      << ')';
 #endif
