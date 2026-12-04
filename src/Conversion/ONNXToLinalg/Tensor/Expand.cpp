@@ -141,8 +141,8 @@ struct ONNXExpandOpLoweringToLinalg : public OpRewritePattern<ONNXExpandOp> {
         return rewriter.notifyMatchFailure(
             expandOp, "cannot materialize a dynamic leading output dimension");
     }
-    auto broadcastType = RankedTensorType::get(broadcastShape,
-        outputType.getElementType(), outputType.getEncoding());
+    auto broadcastType = RankedTensorType::get(
+        broadcastShape, outputType.getElementType(), outputType.getEncoding());
 
     Value broadcastInput = input;
 
