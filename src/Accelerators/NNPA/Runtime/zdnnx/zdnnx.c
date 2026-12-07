@@ -21,6 +21,9 @@
 
 #include "zdnnx.h"
 #include "zdnnx_private.h"
+#ifdef ZDNNX_WITH_OMP
+#include "omp_ops.h"
+#endif
 
 bool zdnnx_is_telum_1 = false;
 bool zdnnx_status_message_enabled = 0;
@@ -355,6 +358,9 @@ void zdnnx_init() {
   const char *s = getenv("OM_STATUS_MESSAGES_ENABLED");
   if (s)
     zdnnx_status_message_enabled = atoi(s);
+#ifdef ZDNNX_WITH_OMP
+  zdnnx_omp_init();
+#endif
 }
 
 // -----------------------------------------------------------------------------

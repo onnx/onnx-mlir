@@ -15,11 +15,19 @@
 
 #ifdef ZDNNX_WITH_OMP
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE // sched_setaffinity, sched_getcpu
+#endif
+
 #include <assert.h>
 #include <math.h>
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #include "omp_ops.h"
 #include "seq_ops.h"
@@ -55,6 +63,17 @@ uint32_t zdnnx_get_num_zaiu_threads() {
   return zdnnx_num_zaiu_threads;
 }
 
+void zdnnx_set_num_zaiu_threads(uint32_t num_threads) {
+  zdnnx_num_zaiu_threads = num_threads;
+}
+
+// Elementwise ops on smaller tensors run on one zAIU. Splitting pays off from
+// about 64 KB: on z17 with 8 zAIUs, a [1,128,384] add (96 KB) is 20% faster
+// split, a [1,64,384] add (48 KB) is not. It pays off even more when the
+// inputs come from a multi-zAIU op, as each zAIU then reads the part that its
+// own chip wrote.
+#define ZDNNX_ELTWISE_MIN_SPLIT_BYTES (64 * 1024)
+
 static uint32_t zdnnx_get_min_num_threads_per_zaiu() {
   if (zdnnx_min_num_threads_per_zaiu > 0)
     return zdnnx_min_num_threads_per_zaiu;
@@ -65,6 +84,117 @@ static uint32_t zdnnx_get_min_num_threads_per_zaiu() {
       "[zdnnx] min_num_threads_per_zaiu: %d\n", zdnnx_min_num_threads_per_zaiu);
 #endif
   return zdnnx_min_num_threads_per_zaiu;
+}
+
+// -----------------------------------------------------------------------------
+// Binding zAIU threads to chips
+// -----------------------------------------------------------------------------
+
+// Each chip has one zAIU, used by the CPUs of that chip. Unless the user binds
+// OpenMP threads, zdnnx binds the thread with team index t > 0 of each of its
+// regions to the chip t places after the chip of the master. The master
+// stays unbound, as it is the caller's thread. Binding through libomp
+// (OMP_PROC_BIND) would also do, but then a region whose team size differs
+// from the previous one costs about 10 us more. OMP_PROC_BIND=false turns
+// the binding off.
+#ifdef __linux__
+#define ZDNNX_MAX_CHIPS 64
+static int zdnnx_num_chips = 0; // 0 when binding is off.
+static cpu_set_t zdnnx_chip_cpus[ZDNNX_MAX_CHIPS];
+static int8_t zdnnx_cpu_chip[CPU_SETSIZE];
+static __thread int zdnnx_bound_chip = -1;
+
+// Read a sysfs CPU list such as "14-23,102-105".
+static bool read_cpu_list(const char *path, cpu_set_t *set) {
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return false;
+  CPU_ZERO(set);
+  int lo, hi, n = 0;
+  while (fscanf(f, "%d", &lo) == 1) {
+    char sep = '\n';
+    hi = lo;
+    if (fscanf(f, "%c", &sep) == 1 && sep == '-') {
+      if (fscanf(f, "%d", &hi) != 1)
+        break;
+      if (fscanf(f, "%c", &sep) != 1)
+        sep = '\n';
+    }
+    for (int cpu = lo; cpu <= hi && cpu < CPU_SETSIZE; ++cpu, ++n)
+      CPU_SET(cpu, set);
+    if (sep != ',')
+      break;
+  }
+  fclose(f);
+  return n > 0;
+}
+#endif
+
+void zdnnx_omp_init() {
+#ifdef __linux__
+  const char *user_bind[] = {
+      "OMP_PLACES", "OMP_PROC_BIND", "GOMP_CPU_AFFINITY", "KMP_AFFINITY"};
+  for (int i = 0; i < 4; ++i)
+    if (getenv(user_bind[i]))
+      return;
+  cpu_set_t allowed;
+  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+    return;
+  memset(zdnnx_cpu_chip, -1, sizeof(zdnnx_cpu_chip));
+  int n = 0;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (!CPU_ISSET(cpu, &allowed) || zdnnx_cpu_chip[cpu] >= 0)
+      continue;
+    char path[96];
+    cpu_set_t package;
+    snprintf(path, sizeof(path),
+        "/sys/devices/system/cpu/cpu%d/topology/package_cpus_list", cpu);
+    if (!read_cpu_list(path, &package)) {
+      snprintf(path, sizeof(path),
+          "/sys/devices/system/cpu/cpu%d/topology/core_siblings_list", cpu);
+      if (!read_cpu_list(path, &package))
+        return;
+    }
+    if (n == ZDNNX_MAX_CHIPS || !CPU_ISSET(cpu, &package))
+      return;
+    CPU_AND(&zdnnx_chip_cpus[n], &package, &allowed);
+    for (int c = cpu; c < CPU_SETSIZE; ++c)
+      if (CPU_ISSET(c, &zdnnx_chip_cpus[n]))
+        zdnnx_cpu_chip[c] = n;
+    ++n;
+  }
+  zdnnx_num_chips = (n >= 2) ? n : 0;
+#ifdef ZDNNX_DEBUG
+  printf("[zdnnx] binding zAIU threads to %d chips\n", zdnnx_num_chips);
+#endif
+#endif
+}
+
+// Chip of the calling thread, to pass to zdnnx_bind_zaiu_thread in the
+// region that this thread starts.
+static inline int zdnnx_get_master_chip() {
+#ifdef __linux__
+  if (zdnnx_num_chips) {
+    int cpu = sched_getcpu();
+    if (cpu >= 0 && cpu < CPU_SETSIZE && zdnnx_cpu_chip[cpu] >= 0)
+      return zdnnx_cpu_chip[cpu];
+  }
+#endif
+  return 0;
+}
+
+// Called by every thread of a zdnnx region before it uses its zAIU.
+static inline void zdnnx_bind_zaiu_thread(int master_chip) {
+#ifdef __linux__
+  int tid = omp_get_thread_num();
+  if (!zdnnx_num_chips || tid == 0)
+    return;
+  int chip = (master_chip + tid) % zdnnx_num_chips;
+  if (chip == zdnnx_bound_chip)
+    return;
+  sched_setaffinity(0, sizeof(cpu_set_t), &zdnnx_chip_cpus[chip]);
+  zdnnx_bound_chip = chip;
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -162,6 +292,58 @@ static inline zdnn_status compute_tile_sizes_for_matmul(
   return ZDNN_OK;
 }
 
+// Time in us of one tile [m,K]x[K,n] on one z17 zAIU: a fit over 14 shapes
+// (fixed cost, MACs, A reads), within 10% for most of them. When M is split,
+// the CPU copies the A tile (if K is more than one stick) and the Y tile (if
+// n is), at about 0.05 and 0.03 us/KB once the data is on other chips.
+static double get_matmul_tile_cost(
+    uint32_t m, uint32_t K, uint32_t n, bool split_m) {
+  double t = 3.2 + 0.483e-6 * m * K * n + 0.0287e-3 * m * K;
+  double stick_kb = AIU_BYTES_PER_STICK / 1024.;
+  uint32_t k_sticks = CEIL(K, AIU_2BYTE_CELLS_PER_STICK);
+  uint32_t n_sticks = CEIL(n, AIU_2BYTE_CELLS_PER_STICK);
+  if (split_m && k_sticks > 1)
+    t += 0.05 * stick_kb * m * k_sticks;
+  if (split_m && n_sticks > 1)
+    t += 0.03 * stick_kb * m * n_sticks;
+  return t;
+}
+
+// Choose the M and N tile sizes (0 for no split) for BT batches of
+// [M,K]x[K,N] that minimize the time of the thread with the most tiles.
+// N tiles need no copy but repeat the A reads and the fixed cost on every
+// zAIU, so M tiles win when K is large or N has too few sticks for all
+// threads. On 8 zAIUs, [512,1536]x[1536,384] gets 8 tiles of 64 rows (N tiles
+// of 64 would leave 2 zAIUs idle), and [512,384]x[384,1536] 8 tiles of 192
+// columns.
+static void choose_matmul_tile_sizes(uint32_t BT, uint32_t M, uint32_t K,
+    uint32_t N, uint32_t num_threads, uint32_t *ts_e2, uint32_t *ts_e1) {
+  // Starting a parallel region.
+  const double region_cost = 2.0;
+  double best = CEIL(BT, num_threads) * get_matmul_tile_cost(M, K, N, false) +
+                ((BT > 1) ? region_cost : 0);
+  *ts_e2 = 0;
+  *ts_e1 = 0;
+  for (uint32_t mt = 1; mt <= num_threads; ++mt) {
+    uint32_t tm = CEIL(CEIL(M, mt), AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
+    uint32_t MT = CEIL(M, tm);
+    uint32_t nt = (BT * MT < num_threads) ? num_threads / (BT * MT) : 1;
+    uint32_t tn = CEIL(CEIL(N, nt), AIU_2BYTE_CELLS_PER_STICK) *
+                  AIU_2BYTE_CELLS_PER_STICK;
+    uint32_t NT = CEIL(N, tn);
+    if (MT * NT == 1)
+      continue;
+    double t = CEIL(BT * MT * NT, num_threads) *
+                   get_matmul_tile_cost(tm, K, tn, MT > 1) +
+               region_cost;
+    if (t < best) {
+      best = t;
+      *ts_e2 = (MT > 1) ? tm : 0;
+      *ts_e1 = (NT > 1) ? tn : 0;
+    }
+  }
+}
+
 zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
     const zdnn_ztensor *input_b, const zdnn_ztensor *input_c, bool transpose_a,
     bool transpose_b, int op_type, zdnn_ztensor *output, bool is_bcast) {
@@ -197,6 +379,17 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
     ts_e1 = 0;
     split_n = false;
   }
+  // When the batches do not fill the zAIUs and M and N fit on a zAIU, choose
+  // the M and N tiles by cost and run all tiles in one parallel loop.
+  uint32_t num_threads = zdnnx_get_num_zaiu_threads();
+  uint32_t BS = zdnnx_get_transformed_dim(input_a, E4);
+  uint32_t N = zdnnx_get_transformed_dim(input_b, E1);
+  bool by_cost = !split_bs_only && !split_m && !transpose_a && !transpose_b &&
+                 N <= zdnnx_get_nnpa_max_dim_size(E1) &&
+                 BS == zdnnx_get_transformed_dim(output, E4);
+  if (by_cost)
+    choose_matmul_tile_sizes(BS, zdnnx_get_transformed_dim(input_a, E2),
+        zdnnx_get_transformed_dim(input_a, E1), N, num_threads, &ts_e2, &ts_e1);
 
   zdnnx_split_info si_a, si_b, si_c, si_y;
   zdnnx_prepare_split_info(&si_a, input_a, ts_e4, 0, ts_e2, 0, "MatMul A");
@@ -219,13 +412,48 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
   uint32_t BT = zdnnx_get_num_tiles(&si_a, E4);
   uint32_t MT = zdnnx_get_num_tiles(&si_a, E2);
   uint32_t NT = zdnnx_get_num_tiles(&si_b, E1);
+  // Every region uses the whole zAIU team, even with fewer tiles: with bound
+  // threads (OMP_PROC_BIND), a region whose team size differs from the
+  // previous one costs about 10 us in libomp.
+  if (by_cost) {
+    zdnn_status status = ZDNN_OK;
+    int master_chip = zdnnx_get_master_chip();
+#pragma omp parallel for num_threads(num_threads)
+    for (uint32_t i = 0; i < BT * MT * NT; ++i) {
+      zdnnx_bind_zaiu_thread(master_chip);
+      uint32_t bs = i / (MT * NT), m = (i / NT) % MT, n = i % NT;
+      zdnnx_tile ta, tb, tc, ty;
+      zdnnx_set_tile(&si_a, &ta, NULL, bs, 0, m, 0);
+      zdnnx_set_tile(&si_b, &tb, NULL, (is_stacked) ? bs : 0, 0, 0, n);
+      zdnnx_set_tile(&si_c, &tc, NULL, (is_stacked) ? bs : 0, 0, 0, n);
+      zdnnx_set_tile(&si_y, &ty, NULL, bs, 0, m, n);
+      zdnnx_copy_data_to_tile(&ta);
+      zdnnx_copy_data_to_tile(&tb);
+      zdnnx_copy_data_to_tile(&tc);
+      zdnn_status s = zdnnx_seq_matmul(&ta.data, &tb.data, &tc.data,
+          transpose_a, transpose_b, op_type, &ty.data, is_bcast);
+      zdnnx_copy_data_to_full(&ty);
+      zdnnx_free_tile_buffer(&ta);
+      zdnnx_free_tile_buffer(&tb);
+      zdnnx_free_tile_buffer(&tc);
+      zdnnx_free_tile_buffer(&ty);
+      if (s != ZDNN_OK) {
+#pragma omp atomic write
+        status = s;
+      }
+    }
+    return status;
+  }
+
   // Iterate over the tiles along the first dim of A.
   // Only enable parallelism at this level if there are enough work.
-
-#pragma omp parallel for num_threads(BT) if (split_bs_only)
+  int master_chip = zdnnx_get_master_chip();
+#pragma omp parallel for num_threads(num_threads) if (split_bs_only)
   for (uint32_t bs = 0; bs < BT; ++bs) {
-#pragma omp parallel for num_threads(MT) if (split_m)
+    zdnnx_bind_zaiu_thread(master_chip);
+#pragma omp parallel for num_threads(num_threads) if (split_m)
     for (uint32_t m = 0; m < MT; ++m) {
+      zdnnx_bind_zaiu_thread(master_chip);
       /* Prepare and set an A tile at index (0, 0, m, 0). */
       zdnnx_tile ta;
       zdnnx_set_tile(&si_a, &ta, NULL, bs, 0, m, 0);
@@ -233,8 +461,10 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
       zdnnx_copy_data_to_tile(&ta);
 
       // Iterate over the tiles along the second dim of B.
-#pragma omp parallel for shared(m, ta, is_bcast) num_threads(NT) if (split_n)
+#pragma omp parallel for shared(m, ta, is_bcast)                               \
+    num_threads(num_threads) if (split_n)
       for (uint32_t n = 0; n < NT; ++n) {
+        zdnnx_bind_zaiu_thread(master_chip);
         /* Prepare and set B and C tiles at index (0, 0, 0, n). */
         zdnnx_tile tb, tc;
         zdnnx_set_tile(&si_b, &tb, NULL, (is_stacked) ? bs : 0, 0, 0, n);
@@ -317,13 +547,20 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
   uint32_t BT = zdnnx_get_num_tiles(&si_a, E4);
   uint32_t MT = zdnnx_get_num_tiles(&si_a, E2);
   uint32_t NT = zdnnx_get_num_tiles(&si_b, E1);
+  // Every region uses the whole zAIU team, even with fewer tiles: with bound
+  // threads (OMP_PROC_BIND), a region whose team size differs from the
+  // previous one costs about 10 us in libomp.
+  uint32_t num_threads = zdnnx_get_num_zaiu_threads();
   // Iterate over the tiles along the first dim of A.
   // Only enable parallelism at this level if there are enough work.
 
-#pragma omp parallel for num_threads(BT) if (split_bs_only)
+  int master_chip = zdnnx_get_master_chip();
+#pragma omp parallel for num_threads(num_threads) if (split_bs_only)
   for (uint32_t bs = 0; bs < BT; ++bs) {
-#pragma omp parallel for num_threads(MT) if (split_m)
+    zdnnx_bind_zaiu_thread(master_chip);
+#pragma omp parallel for num_threads(num_threads) if (split_m)
     for (uint32_t m = 0; m < MT; ++m) {
+      zdnnx_bind_zaiu_thread(master_chip);
       /* Prepare and set an A tile at index (0, 0, m, 0). */
       zdnnx_tile ta;
       zdnnx_set_tile(&si_a, &ta, NULL, bs, 0, m, 0);
@@ -331,8 +568,9 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
       zdnnx_copy_data_to_tile(&ta);
 
       // Iterate over the tiles along the second dim of B.
-#pragma omp parallel for shared(m, ta) num_threads(NT) if (split_n)
+#pragma omp parallel for shared(m, ta) num_threads(num_threads) if (split_n)
       for (uint32_t n = 0; n < NT; ++n) {
+        zdnnx_bind_zaiu_thread(master_chip);
         /* Prepare and set B and C tiles at index (0, 0, 0, n). */
         zdnnx_tile tb, tc;
         zdnnx_set_tile(&si_b, &tb, NULL, (is_stacked) ? bs : 0, 0, 0, n);
@@ -376,8 +614,7 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
 
   uint32_t input_shape[4];
   zdnnx_get_transformed_shape(input, input_shape);
-  // Tensor size is at least 3MB (on z17).
-  bool isBigTensor = input->buffer_size >= 3 * 1024 * 1024;
+  bool isBigTensor = input->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
 
   // Reshape the input tensor by collapsing all dimensions into E4, so that we
   // have enough parallel works in any case and reuse is always possible.
@@ -437,12 +674,14 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
   uint32_t num_tiles_e3 = zdnnx_get_num_tiles(&si_x, E3);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_x, E2);
   uint32_t num_tiles_e1 = zdnnx_get_num_tiles(&si_x, E1);
+  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(4)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
     for (uint32_t e3 = 0; e3 < num_tiles_e3; ++e3) {
       for (uint32_t e2 = 0; e2 < num_tiles_e2; ++e2) {
         for (uint32_t e1 = 0; e1 < num_tiles_e1; ++e1) {
           // Prepare tile structs.
+          zdnnx_bind_zaiu_thread(master_chip);
           zdnnx_tile tx, ty;
           zdnnx_set_tile(&si_x, &tx, NULL, e4, e3, e2, e1);
           zdnnx_set_tile(&si_y, &ty, NULL, e4, e3, e2, e1);
@@ -473,8 +712,7 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
 
   uint32_t input_shape[4];
   zdnnx_get_transformed_shape(input_a, input_shape);
-  // Tensor size is at least 3MB (on z17).
-  bool isBigTensor = input_a->buffer_size >= 3 * 1024 * 1024;
+  bool isBigTensor = input_a->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
 
   // Reshape the input tensor by collapsing all dimensions into E4, so that we
   // have enough parallel works in any case and reuse is always possible.
@@ -540,12 +778,14 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
   uint32_t num_tiles_e3 = zdnnx_get_num_tiles(&si_a, E3);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_a, E2);
   uint32_t num_tiles_e1 = zdnnx_get_num_tiles(&si_a, E1);
+  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(4)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
     for (uint32_t e3 = 0; e3 < num_tiles_e3; ++e3) {
       for (uint32_t e2 = 0; e2 < num_tiles_e2; ++e2) {
         for (uint32_t e1 = 0; e1 < num_tiles_e1; ++e1) {
           // Prepare tile structs.
+          zdnnx_bind_zaiu_thread(master_chip);
           zdnnx_tile ta, tb, ty;
 
           zdnnx_set_tile(&si_a, &ta, NULL, e4, e3, e2, e1);
@@ -632,10 +872,12 @@ zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
   // TODO: could we reuse save_area in particular in the parallel scenario?
   uint32_t num_tiles_e4 = zdnnx_get_num_tiles(&si_x, E4);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_x, E2);
+  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(2)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
     for (uint32_t e2 = 0; e2 < num_tiles_e2; ++e2) {
       // Prepare tile structs.
+      zdnnx_bind_zaiu_thread(master_chip);
       zdnnx_tile tx, ty;
 
       zdnnx_set_tile(&si_x, &tx, NULL, e4, 0, e2, 0);
@@ -653,6 +895,59 @@ zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
   return ZDNN_OK;
 }
 
+// Splits of the SDPA operands. Q and Out tiles are (i4, i2), K and V tiles i4,
+// and mask tiles (im4, i2).
+typedef struct {
+  zdnnx_split_info q, kt, mask, v, out;
+} sdpa_3d_split;
+
+static void prepare_sdpa_3d_split(sdpa_3d_split *s, const zdnn_ztensor *Q,
+    const zdnn_ztensor *KT, const zdnn_ztensor *Mask, const zdnn_ztensor *V,
+    const zdnn_ztensor *output, uint32_t ts_e4, uint32_t mask_ts_e4,
+    uint32_t ts_e2) {
+  zdnnx_prepare_split_info(&s->q, Q, ts_e4, 0, ts_e2, 0, "SDPA3D Q");
+  zdnnx_prepare_split_info(&s->kt, KT, ts_e4, 0, 0, 0, "SDPA3D KT");
+  zdnnx_prepare_split_info(
+      &s->mask, Mask, mask_ts_e4, 0, ts_e2, 0, "SDPA3D Mask");
+  zdnnx_prepare_split_info(&s->v, V, ts_e4, 0, 0, 0, "SDPA3D V");
+  zdnnx_prepare_split_info(&s->out, output, ts_e4, 0, ts_e2, 0, "SDPA3D Out");
+}
+
+static zdnn_status sdpa_3d_tile(sdpa_3d_split *s, uint32_t i4, uint32_t im4,
+    uint32_t i2, bool transpose_kt) {
+  zdnnx_tile tq, tkt, tmask, tv, tout;
+  zdnnx_set_tile(&s->q, &tq, NULL, i4, 0, i2, 0);
+  zdnnx_copy_data_to_tile(&tq);
+  zdnnx_set_tile(&s->kt, &tkt, NULL, i4, 0, 0, 0);
+  zdnnx_copy_data_to_tile(&tkt);
+  zdnnx_set_tile(&s->mask, &tmask, NULL, im4, 0, i2, 0);
+  zdnnx_copy_data_to_tile(&tmask);
+  zdnnx_set_tile(&s->v, &tv, NULL, i4, 0, 0, 0);
+  zdnnx_copy_data_to_tile(&tv);
+  zdnnx_set_tile(&s->out, &tout, NULL, i4, 0, i2, 0);
+
+  zdnn_status status = zdnnx_seq_sdpa_3d(
+      &tq.data, &tkt.data, &tmask.data, &tv.data, transpose_kt, &tout.data);
+  if (status == ZDNN_OK)
+    zdnnx_copy_data_to_full(&tout);
+
+  zdnnx_free_tile_buffer(&tq);
+  zdnnx_free_tile_buffer(&tkt);
+  zdnnx_free_tile_buffer(&tmask);
+  zdnnx_free_tile_buffer(&tv);
+  zdnnx_free_tile_buffer(&tout);
+  return status;
+}
+
+// Size of a tile of tile_size batch elements in the mask, or 0 if such a tile
+// would cover a mask entry partially. Each mask entry is shared by H
+// consecutive batch elements.
+static uint32_t get_sdpa_3d_mask_tile_size(uint32_t tile_size, uint32_t H) {
+  if (tile_size >= H)
+    return (tile_size % H == 0) ? tile_size / H : 0;
+  return (H % tile_size == 0) ? 1 : 0;
+}
+
 zdnn_status zdnnx_omp_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     const zdnn_ztensor *Mask, const zdnn_ztensor *V, bool transpose_kt,
     zdnn_ztensor *output) {
@@ -666,69 +961,92 @@ zdnn_status zdnnx_omp_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   uint32_t BM = zdnnx_get_transformed_dim(Mask, E4);
   assert(BH % BM == 0 && "BH must be divisible by BM for broadcasting");
   uint32_t H = BH / BM;
+  uint32_t S = zdnnx_get_transformed_dim(Q, E2);
   uint32_t num_threads = zdnnx_get_num_zaiu_threads();
+  // First error reported by any thread.
+  zdnn_status status = ZDNN_OK;
+
+  // Balanced split: each thread gets F whole batch elements in one tile, and
+  // the R remaining ones are split along the Q rows into P parts each, so
+  // that each thread also gets at most one part. E.g. 12 heads on 8 threads:
+  // one head and half a head per thread, instead of two heads on 6 threads.
+  // A part needs a copy of its mask rows, but none of its Q and Out rows when
+  // E1 fits in one stick.
+  uint32_t F = BH / num_threads;
+  uint32_t R = BH % num_threads;
+  uint32_t P = R ? num_threads / R : 0;
+  uint32_t rows =
+      P ? CEIL(CEIL(S, P), AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE : S;
+  P = CEIL(S, rows);
+  uint32_t mask_ts = F ? get_sdpa_3d_mask_tile_size(F, H) : 1;
+  if (R && P >= 2 && mask_ts) {
+    sdpa_3d_split full, part;
+    if (F)
+      prepare_sdpa_3d_split(&full, Q, KT, Mask, V, output, F, mask_ts, 0);
+    prepare_sdpa_3d_split(&part, Q, KT, Mask, V, output, 1, 1, rows);
+    // Items [0, NF) are the whole tiles, [NF, NF + R * P) the parts.
+    uint32_t NF = F ? num_threads : 0;
+    uint32_t num_items = NF + R * P;
+    int master_chip = zdnnx_get_master_chip();
+#pragma omp parallel num_threads(num_threads)
+    {
+      uint32_t n = omp_get_num_threads(), tid = omp_get_thread_num();
+      zdnnx_bind_zaiu_thread(master_chip);
+      for (uint32_t w = tid; w < num_items; w += n) {
+        zdnn_status tile_status;
+        if (w < NF) {
+          uint32_t im = (w * F / H) / mask_ts;
+          tile_status = sdpa_3d_tile(&full, w, im, 0, transpose_kt);
+        } else {
+          uint32_t b = F * num_threads + (w - NF) / P;
+          tile_status =
+              sdpa_3d_tile(&part, b, b / H, (w - NF) % P, transpose_kt);
+        }
+        if (tile_status != ZDNN_OK) {
+#pragma omp critical(zdnnx_omp_sdpa_3d_status)
+          {
+            if (status == ZDNN_OK)
+              status = tile_status;
+          }
+        }
+      }
+    }
+    return status;
+  }
 
   // Split E4 into one tile per thread so that zdnnx_seq_sdpa_3d works on many
   // batch elements per call. A tile must not cover a mask entry partially, so
   // its size is either a multiple of H (tile_size / H mask entries) or a
   // divisor of H (one mask entry).
   uint32_t tile_size = CEIL(BH, num_threads);
-  uint32_t mask_tile_size = 1;
-  if (tile_size >= H) {
+  if (tile_size >= H)
     tile_size = CEIL(tile_size, H) * H;
-    mask_tile_size = tile_size / H;
-  } else {
+  else
     while (H % tile_size != 0)
       --tile_size;
-  }
+  uint32_t mask_tile_size = get_sdpa_3d_mask_tile_size(tile_size, H);
 
-  zdnnx_split_info si_q, si_kt, si_mask, si_v, si_out;
-  zdnnx_prepare_split_info(&si_q, Q, tile_size, 0, 0, 0, "SDPA3D Q");
-  zdnnx_prepare_split_info(&si_kt, KT, tile_size, 0, 0, 0, "SDPA3D KT");
-  zdnnx_prepare_split_info(
-      &si_mask, Mask, mask_tile_size, 0, 0, 0, "SDPA3D Mask");
-  zdnnx_prepare_split_info(&si_v, V, tile_size, 0, 0, 0, "SDPA3D V");
-  zdnnx_prepare_split_info(&si_out, output, tile_size, 0, 0, 0, "SDPA3D Out");
-
-  if (zdnnx_has_one_tile(&si_q))
+  sdpa_3d_split split;
+  prepare_sdpa_3d_split(
+      &split, Q, KT, Mask, V, output, tile_size, mask_tile_size, 0);
+  if (zdnnx_has_one_tile(&split.q))
     return zdnnx_seq_sdpa_3d(Q, KT, Mask, V, transpose_kt, output);
 
-  uint32_t num_tiles = zdnnx_get_num_tiles(&si_q, E4);
-  // First error reported by any thread.
-  zdnn_status status = ZDNN_OK;
-
+  uint32_t num_tiles = zdnnx_get_num_tiles(&split.q, E4);
+  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_threads)
   for (uint32_t i = 0; i < num_tiles; ++i) {
-    zdnnx_tile tq, tkt, tmask, tv, tout;
-    zdnnx_set_tile(&si_q, &tq, NULL, i, 0, 0, 0);
-    zdnnx_copy_data_to_tile(&tq);
-    zdnnx_set_tile(&si_kt, &tkt, NULL, i, 0, 0, 0);
-    zdnnx_copy_data_to_tile(&tkt);
+    zdnnx_bind_zaiu_thread(master_chip);
     // Mask entry of the first batch element (i * tile_size) in this tile.
     uint32_t im = (i * tile_size / H) / mask_tile_size;
-    zdnnx_set_tile(&si_mask, &tmask, NULL, im, 0, 0, 0);
-    zdnnx_copy_data_to_tile(&tmask);
-    zdnnx_set_tile(&si_v, &tv, NULL, i, 0, 0, 0);
-    zdnnx_copy_data_to_tile(&tv);
-    zdnnx_set_tile(&si_out, &tout, NULL, i, 0, 0, 0);
-
-    zdnn_status tile_status = zdnnx_seq_sdpa_3d(
-        &tq.data, &tkt.data, &tmask.data, &tv.data, transpose_kt, &tout.data);
-    if (tile_status == ZDNN_OK) {
-      zdnnx_copy_data_to_full(&tout);
-    } else {
+    zdnn_status tile_status = sdpa_3d_tile(&split, i, im, 0, transpose_kt);
+    if (tile_status != ZDNN_OK) {
 #pragma omp critical(zdnnx_omp_sdpa_3d_status)
       {
         if (status == ZDNN_OK)
           status = tile_status;
       }
     }
-
-    zdnnx_free_tile_buffer(&tq);
-    zdnnx_free_tile_buffer(&tkt);
-    zdnnx_free_tile_buffer(&tmask);
-    zdnnx_free_tile_buffer(&tv);
-    zdnnx_free_tile_buffer(&tout);
   }
 
   return status;

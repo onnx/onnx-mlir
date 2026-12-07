@@ -88,4 +88,31 @@ if (${CMAKE_SYSTEM_PROCESSOR} STREQUAL "s390x")
     ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libzdnn.a
     )
 
+  # Multi-zAIU scaling benchmark. It needs NNPA hardware, so it is not a ctest
+  # test; build it with `cmake --build . --target BenchZdnnxScaling`. It links
+  # the static libomp that models link, so that zdnnx runs as in a model.
+  if (ZDNNX_WITH_OMP AND TARGET ompruntime)
+    add_onnx_mlir_executable(BenchZdnnxScaling NO_INSTALL
+      BenchZdnnxScaling.c
+
+      INCLUDE_DIRS PRIVATE
+      ${CMAKE_INCLUDE_OUTPUT_DIRECTORY}
+      ${NNPA_ZDNNX_SRC_DIR}
+
+      DEPENDS
+      libzdnn
+      ompruntime
+
+      LINK_LIBS PRIVATE
+      RuntimeNNPA
+      ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libzdnn.a
+      ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libompruntime.a
+      pthread
+      dl
+      m
+      )
+    target_compile_definitions(BenchZdnnxScaling PRIVATE ZDNNX_WITH_OMP)
+    target_compile_options(BenchZdnnxScaling PRIVATE -O2 -fopenmp)
+  endif()
+
 endif()
