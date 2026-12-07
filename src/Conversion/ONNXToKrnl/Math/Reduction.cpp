@@ -1082,13 +1082,13 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
     int64_t len;
     switch (getCombiningKind) {
     case VectorBuilder::CombiningKind::ADD:
-      len = VectorMachineSupport::getArchVectorLength(
-          GenericOps::SumAcrossGop, elementType);
+      len =
+          MachineModel::simd().getArchVL(GenericOps::SumAcrossGop, elementType);
       break;
     case VectorBuilder::CombiningKind::MIN:
     case VectorBuilder::CombiningKind::MAX:
-      len = VectorMachineSupport::getArchVectorLength(
-          GenericOps::SumAcrossGop, elementType);
+      len =
+          MachineModel::simd().getArchVL(GenericOps::SumAcrossGop, elementType);
       break;
     default:
       len = 1;

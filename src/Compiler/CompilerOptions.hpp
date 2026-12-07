@@ -211,6 +211,12 @@ extern bool allowUnregisteredDialects; // onnx-mlir-opt only
 
 extern std::string customEnvFlags;
 
+// Value of option `name` in argv, for the few options needed before the
+// options are parsed. Given as -name=v, --name=v, -name v or --name v; the
+// last one wins, as for the parser. Empty if not given.
+std::string scanOptionValue(
+    int argc, const char *const *argv, llvm::StringRef name);
+
 // The customEnvFlags must be scanned before the normal options.
 bool parseCustomEnvFlagsCommandLineOption(int argc, const char *const *argv,
     llvm::raw_ostream *errs = (llvm::raw_ostream *)nullptr);
@@ -229,6 +235,12 @@ int64_t getZArchNum(const std::string &arch, const std::string cpu);
 // Apple silicon: an apple-m* arch, which is what --march=native gives on a Mac.
 bool isAppleSiliconArch(const std::string &arch);
 std::string getTargetArchOption(bool forLLVMToolchain = false);
+
+// Name the given target's default thread count in the --parallel help text.
+// Called by the drivers before the options are parsed, as the default comes
+// from the machine model, which this library cannot reach.
+void setParallelOptHelpDefault(
+    const std::string &targetName, int64_t expectedThreads);
 
 void setTargetCPU(const std::string &cpu);
 void clearTargetCPU();

@@ -27,7 +27,7 @@
 // Please do not add dependences on ONNX or KRNL dialects.
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Dialect/Mlir/DialectBuilder.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #include <algorithm>
 
@@ -1954,8 +1954,7 @@ void SCFBuilder::simdReduce2DIE(IndexExpr lb, IndexExpr ub, int64_t VL,
 
 int64_t VectorBuilder::getArchVectorLength(const Type &elementType) const {
   // Even if unsupported, we can always compute one result per vector.
-  return std::max(
-      (int64_t)1, VectorMachineSupport::getArchVectorLength(elementType));
+  return std::max((int64_t)1, MachineModel::simd().getArchVL(elementType));
 }
 
 int64_t VectorBuilder::getArchVectorLength(const VectorType &vecType) const {

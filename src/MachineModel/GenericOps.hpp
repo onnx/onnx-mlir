@@ -9,8 +9,9 @@
 // =============================================================================
 //
 // The generic ops a kernel is made of, and a count of each: the vocabulary
-// shared by the SIMD support (VectorMachineSupport: which ops vectorize, at
-// what length) and the machine model (MachineModel: what each op costs).
+// shared by the parts of the machine model (MachineModel.hpp): the vector
+// model (which ops vectorize, at what length) and the cost model (what each op
+// costs).
 //
 //===----------------------------------------------------------------------===//
 

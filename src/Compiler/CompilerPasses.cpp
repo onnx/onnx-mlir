@@ -35,6 +35,7 @@
 #include "mlir/Transforms/Passes.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Host.h"
 
 #include "src/Builder/ModelInputShaper.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
@@ -43,8 +44,7 @@
 #include "src/Conversion/KrnlToLLVM/ConvertKrnlToLLVM.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 #include "src/Dialect/Krnl/KrnlOps.hpp"
-#include "src/Dialect/Mlir/MachineModel.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 #include "src/Dialect/ONNX/ONNXDialect.hpp"
 #include "src/Dialect/ONNX/ONNXOps.hpp"
 #include "src/Pass/Passes.hpp"
@@ -52,6 +52,19 @@
 using namespace mlir;
 
 namespace onnx_mlir {
+
+void setTargetDependentHelp(int argc, const char *const *argv) {
+  std::string arch = scanOptionValue(argc, argv, "march");
+  std::string cpu = scanOptionValue(argc, argv, "mcpu");
+  if (arch.empty() && cpu.empty())
+    return; // No target: the help says how to give one.
+  if (arch == "native")
+    arch = std::string(llvm::sys::getHostCPUName());
+  std::unique_ptr<MachineModel> model =
+      MachineModel::create(scanOptionValue(argc, argv, "mtriple"), arch, cpu);
+  setParallelOptHelpDefault(
+      model->getName(), model->parallelModel().expectedThreads);
+}
 
 void configurePasses() {
   // Handle deprecated mcpu.
@@ -66,11 +79,8 @@ void configurePasses() {
              "--march in the near future.\n\n";
     }
   }
-  // Set global vector machine support.
-  VectorMachineSupport::setGlobalVectorMachineSupport(march, mcpu, "");
-  // Set global parallel machine support. Takes the triple too: the cost of
-  // entering a parallel region depends on the OpenMP runtime, so two targets
-  // can differ here at an identical -march.
+  // Set the global machine model (vector, cost and parallel parts) of the
+  // target.
   MachineModel::setGlobalMachineModel(mtriple, march, mcpu);
   configureConstPropONNXToONNXPass(onnxConstPropRoundFPToInt,
       onnxConstPropExpansionBound, onnxConstPropDisablePatterns,

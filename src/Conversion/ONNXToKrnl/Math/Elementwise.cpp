@@ -1384,7 +1384,7 @@ template <>
 GenOpMix getGenOpMix<ONNXRoundOp>(Type t, Operation *op) {
   // Custom?
   Type inputType = op->getOperand(0).getType();
-  if (VectorMachineSupport::requireCustomASM(
+  if (MachineModel::simd().requireCustomASM(
           GenericOps::roundEvenGop, getElementTypeOrSelf(inputType)))
     return {{GenericOps::ArithmeticGop, 1}};
 
