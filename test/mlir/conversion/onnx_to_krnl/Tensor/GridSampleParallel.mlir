@@ -1,7 +1,7 @@
-// RUN: onnx-mlir-opt -O3 --march=z17 --parallel-fork-test-static=false --shape-inference --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
-// GROUND-ALL: -c="-O3 --parallel --parallel-fork-test-static=false" -r="--disable-collapse"
+// RUN: onnx-mlir-opt -O3 --march=z17 --parallel-fork-cost-static=false --shape-inference --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
+// GROUND-ALL: -c="-O3 --parallel --parallel-fork-cost-static=false" -r="--disable-collapse"
 
-// --parallel-fork-test-static=false: these shapes are far too small to
+// --parallel-fork-cost-static=false: these shapes are far too small to
 // repay a fork, so by default only the 16-batch 3-D case keeps a region; the
 // flag keeps the parallel and collapse placement under test.
 

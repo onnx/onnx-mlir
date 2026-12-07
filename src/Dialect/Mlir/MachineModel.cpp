@@ -63,6 +63,8 @@ int64_t getMachineTargetIndex(const std::string &arch, const std::string &cpu) {
     tuning.forkCost = parallelForkCost;
   if (parallelExpectedThreads > 0)
     tuning.expectedThreads = parallelExpectedThreads;
+  if (parallelForkCostStatic >= 0)
+    tuning.forkCostStatic = parallelForkCostStatic != 0;
   assert(tuning.isValid() && "invalid parallel tuning after overrides");
   globalMachineModel->parallel = tuning;
 
@@ -75,8 +77,8 @@ int64_t getMachineTargetIndex(const std::string &arch, const std::string &cpu) {
                           << tuning.minAmortWork << ", maxForkCount "
                           << tuning.maxForkCount << ", forkCost "
                           << tuning.forkCost << ", expectedThreads "
-                          << tuning.expectedThreads << ", fork-test-static "
-                          << (parallelForkTestStatic ? "on" : "off") << "\n");
+                          << tuning.expectedThreads << ", fork-cost-static "
+                          << (tuning.forkCostStatic ? "on" : "off") << "\n");
 }
 
 /*static*/ void MachineModel::clearGlobalMachineModel() {

@@ -214,8 +214,8 @@ struct KrnlParallelCost {
   // the same as work with a dynamic size: the plan then counts 1 unit per
   // iteration (for the growth guard, the index-recovery ratio and a region
   // under a dynamic loop), and a region entered a known number of times skips
-  // the per-entry fork test. Once declared, each entry must repay its fork
-  // cost (work per thread per entry >= forkCost). Collapse-eligible sites
+  // the per-entry fork cost check. Once declared, each entry must repay its
+  // fork cost (work per thread per entry >= forkCost). Collapse-eligible sites
   // must declare it (asserted by their constructor).
   // On z17 at 4 threads, an f32 stream of simple elementwise ops (~1.75 per
   // value for a unary op, ~2.5 for a binary one: per vector of 4, the op and
