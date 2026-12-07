@@ -142,9 +142,7 @@ def ReduceLogSumOpPattern
 // ONNXReduceLogSumExpOp %X
 //===----------------------------------------------------------------------===//
 def IsEmptyTensor
-    : Constraint<CPred<"::onnx_mlir::hasStaticShape($_self.getType()) && "
-                       "::onnx_mlir::getNumberOfElements("
-                       "mlir::cast<ShapedType>($_self.getType())) == 0">,
+    : Constraint<CPred<"::onnx_mlir::isEmptyTensor($_self)">,
           "is a tensor with no elements">;
 
 def NoopIsFalse
