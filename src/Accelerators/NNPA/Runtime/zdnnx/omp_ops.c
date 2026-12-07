@@ -606,6 +606,29 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
   return ZDNN_OK;
 }
 
+// Shape of a 4D view of an elementwise operand with as much as possible in
+// E4. All operands use the same view, so the element order does not matter,
+// but the view must have the same padding as the tensor: E1 must be full
+// sticks or one stick, and E2 is split into pages only if it fills them.
+static bool get_eltwise_view_shape(
+    const uint32_t *shape, uint32_t *view_shape) {
+  bool full_sticks = shape[E1] % 64 == 0;
+  if (!full_sticks && shape[E1] > 64)
+    return false;
+  uint32_t e1 = full_sticks ? 64 : shape[E1];
+  uint32_t e4 = shape[E4] * shape[E3] * (full_sticks ? shape[E1] / 64 : 1);
+  uint32_t e2 = shape[E2];
+  if (e2 % 32 == 0) {
+    e4 *= e2 / 32;
+    e2 = 32;
+  }
+  view_shape[E4] = e4;
+  view_shape[E3] = 1;
+  view_shape[E2] = e2;
+  view_shape[E1] = e1;
+  return true;
+}
+
 zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
     const void *scalar_input, zdnn_ztensor *output, ElemementwiseOp op_type) {
 #ifdef ZDNNX_DEBUG
@@ -616,25 +639,15 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
   zdnnx_get_transformed_shape(input, input_shape);
   bool isBigTensor = input->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
 
-  // Reshape the input tensor by collapsing all dimensions into E4, so that we
-  // have enough parallel works in any case and reuse is always possible.
+  // Reshape the input tensor by collapsing dimensions into E4, so that we
+  // have enough parallel works and reuse is always possible.
   zdnn_ztensor input_view, output_view;
   // Independent descriptor storage for each view (f036: deep-copy, no alias).
   zdnn_tensor_desc input_view_pre_desc, input_view_tfrmd_desc;
   zdnn_tensor_desc output_view_pre_desc, output_view_tfrmd_desc;
-  if (isBigTensor && input_shape[E1] % 64 == 0 && input_shape[E2] % 32 == 0) {
-    // Only collapse when E1 is a multiple of 64  and E2 is a multiple of 32 to
-    // avoid accessing padding values. Otherwise zdnn will warn range violation.
-    // To remove this constraint, the compiler needs to memset a newly allocated
-    // ztensor with in-range values.
+  uint32_t view_shape[4];
+  if (isBigTensor && get_eltwise_view_shape(input_shape, view_shape)) {
     zdnn_data_layouts view_layout = ZDNN_4D;
-    uint32_t view_shape[4];
-    uint32_t e4 = input_shape[E4] * input_shape[E3] * (input_shape[E2] / 32) *
-                  (input_shape[E1] / 64);
-    view_shape[0] = e4;
-    view_shape[1] = 1;
-    view_shape[2] = 32;
-    view_shape[3] = 64;
     zdnnx_create_view(input, &input_view, &input_view_pre_desc,
         &input_view_tfrmd_desc, view_shape, view_layout);
     zdnnx_create_view(output, &output_view, &output_view_pre_desc,
@@ -714,26 +727,16 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
   zdnnx_get_transformed_shape(input_a, input_shape);
   bool isBigTensor = input_a->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
 
-  // Reshape the input tensor by collapsing all dimensions into E4, so that we
-  // have enough parallel works in any case and reuse is always possible.
+  // Reshape the input tensor by collapsing dimensions into E4, so that we
+  // have enough parallel works and reuse is always possible.
   zdnn_ztensor input_a_view, input_b_view, output_view;
   // Independent descriptor storage for each view (f036: deep-copy, no alias).
   zdnn_tensor_desc input_a_view_pre_desc, input_a_view_tfrmd_desc;
   zdnn_tensor_desc input_b_view_pre_desc, input_b_view_tfrmd_desc;
   zdnn_tensor_desc output_view_pre_desc, output_view_tfrmd_desc;
-  if (isBigTensor && input_shape[E1] % 64 == 0 && input_shape[E2] % 32 == 0) {
-    // Only collapse when E1 is a multiple of 64  and E2 is a multiple of 32 to
-    // avoid accessing padding values. Otherwise zdnn will warn range violation.
-    // To remove this constraint, the compiler needs to memset a newly allocated
-    // ztensor with in-range values.
+  uint32_t view_shape[4];
+  if (isBigTensor && get_eltwise_view_shape(input_shape, view_shape)) {
     zdnn_data_layouts view_layout = ZDNN_4D;
-    uint32_t view_shape[4];
-    uint32_t e4 = input_shape[E4] * input_shape[E3] * (input_shape[E2] / 32) *
-                  (input_shape[E1] / 64);
-    view_shape[0] = e4;
-    view_shape[1] = 1;
-    view_shape[2] = 32;
-    view_shape[3] = 64;
     zdnnx_create_view(input_a, &input_a_view, &input_a_view_pre_desc,
         &input_a_view_tfrmd_desc, view_shape, view_layout);
     zdnnx_create_view(input_b, &input_b_view, &input_b_view_pre_desc,

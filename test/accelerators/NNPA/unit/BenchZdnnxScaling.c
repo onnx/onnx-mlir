@@ -14,7 +14,8 @@
 // output as the first one. Needs NNPA hardware.
 //
 // Usage: BenchZdnnxScaling [-t 1,8] [-n iters] [-w warmup] [-f name-filter]
-//                          [-m M,K,N[,B]] [-e M,N] [-s B,S,SK[,BM]] [-r]
+//                          [-m M,K,N[,B]] [-e M,N[,E2,E1]] [-s B,S,SK[,BM]]
+//                          [-r]
 //
 //===----------------------------------------------------------------------===//
 
@@ -233,7 +234,8 @@ int main(int argc, char **argv) {
   int num_counts = 2;
   int iters = 50, warmup = 5;
   const char *filter = NULL;
-  uint32_t mm[4] = {0, 0, 0, 1}, ew[2] = {0, 0}, sd[4] = {0, 0, 0, 0};
+  uint32_t mm[4] = {0, 0, 0, 1}, ew[4] = {0, 0, 0, 0}, sd[4] = {0, 0, 0, 0};
+  int ew_rank = 0;
   bool remote = false;
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "-t") && i + 1 < argc) {
@@ -251,8 +253,8 @@ int main(int argc, char **argv) {
       if (sscanf(argv[++i], "%u,%u,%u,%u", &mm[0], &mm[1], &mm[2], &mm[3]) < 3)
         mm[0] = 0;
     } else if (!strcmp(argv[i], "-e") && i + 1 < argc) {
-      if (sscanf(argv[++i], "%u,%u", &ew[0], &ew[1]) != 2)
-        ew[0] = 0;
+      int n = sscanf(argv[++i], "%u,%u,%u,%u", &ew[0], &ew[1], &ew[2], &ew[3]);
+      ew_rank = (n == 2) ? 3 : (n == 4) ? 4 : 0;
     } else if (!strcmp(argv[i], "-s") && i + 1 < argc) {
       int n = sscanf(argv[++i], "%u,%u,%u,%u", &sd[0], &sd[1], &sd[2], &sd[3]);
       if (n < 3 || (n == 4 && (!sd[3] || sd[0] % sd[3])))
@@ -265,9 +267,9 @@ int main(int argc, char **argv) {
       fprintf(stderr,
           "usage: %s [-t 1,8] [-n iters] [-w warmup] [-f filter] [-m "
           "M,K,N[,B]] "
-          "[-e M,N] [-s B,S,SK[,BM]] [-r]\n"
+          "[-e M,N[,E2,E1]] [-s B,S,SK[,BM]] [-r]\n"
           "  -m: add a matmul case [B,M,K]x[K,N], B defaults to 1\n"
-          "  -e: add an add case [1,M,N] 3DS\n"
+          "  -e: add add and sigmoid cases [1,M,N] 3DS, or [M,N,E2,E1] 4D\n"
           "  -s: add an sdpa3d case Q [B,S,64], K,V [B,SK,64], Mask [BM,S,SK]\n"
           "  -r: before each call, rewrite the inputs from threads on all "
           "chips\n",
@@ -288,14 +290,14 @@ int main(int argc, char **argv) {
   srand(42);
 
   // Shapes from the granite-embedding-97m seq512 profile (count per inference).
-  static Case cases[12] = {
+  static Case cases[16] = {
       {"sdpa3d", "Q,K,V [12,512,64] Mask [12,512,512] (x12)"},
       {"mm_qkv", "[1,512,384]x[384,1152] (x12)"},
       {"mm_ffn_up", "[1,512,384]x[384,1536] (x12)"},
       {"mm_ffn_down", "[1,512,1536]x[1536,384] (x12)"},
       {"mm_attn_out", "[1,512,384]x[384,384] (x12)"},
       {"add_3d", "[1,512,384] 3DS (x24)"},
-      {"add_4d", "[1,12,512,64] 4D (x12)"},
+      {"add_4d", "[1,12,512,32] 4D (x12)"},
       {"mul_3d", "[1,512,1536] 3DS (x24)"},
       {"sigmoid_3d", "[1,512,1536] 3DS (x12)"},
   };
@@ -309,11 +311,19 @@ int main(int argc, char **argv) {
     make_matmul(&cases[num_cases++], mm[3], mm[0], mm[1], mm[2]);
   }
   static char ew_shape[64];
-  if (ew[0]) {
+  if (ew_rank == 3)
     snprintf(ew_shape, sizeof(ew_shape), "[1,%u,%u] 3DS", ew[0], ew[1]);
-    cases[num_cases].name = "add_custom";
+  else if (ew_rank == 4)
+    snprintf(ew_shape, sizeof(ew_shape), "[%u,%u,%u,%u] 4D", ew[0], ew[1],
+        ew[2], ew[3]);
+  for (int k = 0; ew_rank && k < 2; ++k) {
+    cases[num_cases].name = k ? "sigmoid_custom" : "add_custom";
     cases[num_cases].shape = ew_shape;
-    make_eltwise(&cases[num_cases++], ADD, ZDNN_3DS, 3, DIMS(1, ew[0], ew[1]));
+    if (ew_rank == 3)
+      make_eltwise(&cases[num_cases++], k ? SIGMOID : ADD, ZDNN_3DS, 3,
+          DIMS(1, ew[0], ew[1]));
+    else
+      make_eltwise(&cases[num_cases++], k ? SIGMOID : ADD, ZDNN_4D, 4, ew);
   }
   static char sd_shape[64];
   if (sd[0]) {
@@ -330,7 +340,7 @@ int main(int argc, char **argv) {
   make_matmul(&cases[3], 1, 512, 1536, 384);
   make_matmul(&cases[4], 1, 512, 384, 384);
   make_eltwise(&cases[5], ADD, ZDNN_3DS, 3, DIMS(1, 512, 384));
-  make_eltwise(&cases[6], ADD, ZDNN_4D, 4, DIMS(1, 12, 512, 64));
+  make_eltwise(&cases[6], ADD, ZDNN_4D, 4, DIMS(1, 12, 512, 32));
   make_eltwise(&cases[7], MUL, ZDNN_3DS, 3, DIMS(1, 512, 1536));
   make_eltwise(&cases[8], SIGMOID, ZDNN_3DS, 3, DIMS(1, 512, 1536));
 
