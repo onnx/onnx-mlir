@@ -371,9 +371,9 @@ static bool meetsPerEntryForkRule(
     const ParallelNestDesc &desc, int64_t first, int64_t end) {
   if (desc.isUnderDynamicLoop(first))
     return repaysForkCost(desc, first, end);
-  // Not a target property: an off switch (--parallel-fork-test-static=false)
-  // to compare against the placement without this test, from the same build.
-  if (!parallelForkTestStatic)
+  // Per target (ParallelTuning::forkCostStatic, off on generic until it is
+  // measured), overridden by --parallel-fork-cost-static.
+  if (!desc.tune.forkCostStatic)
     return true;
   if (!desc.isWorkEstimated())
     return true;

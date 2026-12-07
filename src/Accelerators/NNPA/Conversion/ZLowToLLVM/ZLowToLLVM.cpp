@@ -1119,11 +1119,14 @@ public:
         transposeKT ? SmallVector<Value>{S, P, N} : SmallVector<Value>{S, N, P},
         /*isTransformed=*/true);
 
-    // Mask: 3DS {S, M, P}
+    // Mask: 3DS {B, M, P}, where B is the first dimension of the mask memref,
+    // which is not changed by the stick layout normalization. The runtime
+    // broadcasts the mask when B < S.
+    Value B = MemRefDescriptor(operandAdaptor.getMask()).size(rewriter, loc, 0);
     stickI8Ptr = zTensorHelper.getAlignedI8Ptr(operandAdaptor.getMask());
     ZTensor maskZTensor =
         zTensorHelper.getZTensor(stickI8Ptr, /*dataType=*/zDNNDataType,
-            /*layout=*/ZDNN_3DS, /*originalDims=*/{S, M, P},
+            /*layout=*/ZDNN_3DS, /*originalDims=*/{B, M, P},
             /*isTransformed=*/true);
 
     // V: 3DS {S, P, Q}
