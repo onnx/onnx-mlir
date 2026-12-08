@@ -227,11 +227,13 @@ struct ParallelTuning {
 //
 // Op prices are measured on z17 only; the other targets use them until
 // measured. Of the parallel tuning, only forkCost and the memcpy fields come
-// from measurements
-// (forkCost with amodels/micro-bench/fork_cost, which links onnx-mlir's OpenMP
-// runtime); the collapse knobs keep the values they had for every target. The
-// time of a simple instruction, which converts the measured times into work
-// units, is an estimate as well until it is measured directly. Adding a target
+// from measurements; the collapse knobs keep the values they had for every
+// target. The time of a simple instruction, which converts the measured times
+// into work units, is an estimate as well until it is measured directly.
+// utils/MachineMicroBench measures all of these on a machine: the op prices
+// and the work unit (cost/cost.py), forkCost and the memcpy fields
+// (parallel/parallel.py fork, linked with onnx-mlir's OpenMP runtime), and
+// checks the resulting decisions (parallel/parallel.py check). Adding a target
 // is an entry here and a line in getMachineTargetIndex, which maps
 // -march/-mcpu to a name. Header only, op prices included, so that code
 // outside this library (the --parallel help text in CompilerOptions.cpp) can
