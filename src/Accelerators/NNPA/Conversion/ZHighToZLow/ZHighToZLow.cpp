@@ -2280,10 +2280,20 @@ struct ZHighToZLowDataConversionLowering
     DimsExpr lbs = {LitIE(0)};
     bool useParallel = false;
     if (enableParallel) {
-      auto plan = KrnlParallelPlan::noLoopRefs(
-          /*first*/ 0, /*last excl*/ 1, /*cost*/ {1024});
+      // The bound is in sticks of 64 values; one stick is a conversion of 64
+      // values from dlf16 to f32, a load and a store per vector. With the
+      // fork-cost test always on, a static size needs ceil(sticks / T) x
+      // bodyCost >= forkCost (~17,000 values on z17, near the measured
+      // break-even of the unstick). That test, not the 16-stick floor, decides
+      // for a static size; a dynamic one stays parallel.
+      auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
+          {.minTripCount = 16,
+              .bodyCost = WorkMix().addSimd(
+                  {{GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}},
+                  rewriter.getF32Type(), /*len=*/64)});
       if (plan.findParallelDim(op, "dlf16-f32 conversion fully parallelized",
-              lbs, flattenedOutputDims) != NO_PAR_FOUND)
+              lbs, flattenedOutputDims,
+              /*innermostStep=*/64) != NO_PAR_FOUND)
         useParallel = true;
     }
     onnxToKrnlSimdReport(op, /*successful*/ true, archVL,
@@ -2444,13 +2454,20 @@ struct ZHighToZLowExtendedLayoutTransformLowering
     // batch x seq (one dynamic divide), and the remaining levels run as a
     // sequential loop inside each fused iteration.
     //
-    // bodyCost: one innermost iteration converts or copies one stick of
-    // innerTile elements.
+    // bodyCost: one innermost iteration copies or converts one stick of
+    // innerTile elements (counted as a conversion between dlf16 and f32, a
+    // load and a store per vector), plus ~16 scalar ops for the
+    // split/transpose/merge indices.
     int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
         /*collapseLastExclusiveDim=*/parLevels,
-        {.minTripCountForParallel = 4, .bodyCost = innerTile});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix()
+                            .addSimd({{GenericOps::ConversionGop, 1},
+                                         {GenericOps::MemGop, 2}},
+                                rewriter.getF32Type(), innerTile)
+                            .addScalar({{GenericOps::ScalarOnlyGop, 16}})});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
@@ -2700,22 +2717,30 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
     assert((int64_t)ubs.size() == loopRank && "missing ubs values");
     ubs[loopRank - 1] = ubs[loopRank - 1].ceilDiv(innerTile);
 
-    // Same nest, collapse argument and windows as the unfused
-    // ZHighToZLowExtendedLayoutTransformLowering above.
-    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
-    KrnlParallelPlan plan(loopDef, enableCollapse,
-        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
-        /*collapseLastExclusiveDim=*/parLevels,
-        {.minTripCountForParallel = 4, .bodyCost = innerTile});
-    if (enableParallel) {
-      plan.tryCreateParallel(
-          create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
-    }
-
     // A neutral (1.f) scalar means the source chain had no trailing Mul
     // (only possible with dlf16ToF32); skip the multiply entirely rather than
     // emitting a multiply-by-one.
     bool hasMulScalar = dlf16ToF32 && fusion.mulScalar != 1.0f;
+
+    // Same nest, collapse argument and windows as the unfused
+    // ZHighToZLowExtendedLayoutTransformLowering above; bodyCost as there,
+    // plus the multiply by the scalar.
+    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
+    GenOpMix perValue = {
+        {GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}};
+    if (hasMulScalar)
+      perValue[GenericOps::MulGop] = 1;
+    KrnlParallelPlan plan(loopDef, enableCollapse,
+        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
+        /*collapseLastExclusiveDim=*/parLevels,
+        {.minTripCount = 4,
+            .bodyCost = WorkMix()
+                            .addSimd(perValue, rewriter.getF32Type(), innerTile)
+                            .addScalar({{GenericOps::ScalarOnlyGop, 16}})});
+    if (enableParallel) {
+      plan.tryCreateParallel(
+          create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
+    }
     Value scalarConst = hasMulScalar
                             ? create.math.constant(rewriter.getF32Type(),
                                   (double)fusion.mulScalar)
@@ -2978,14 +3003,20 @@ struct ZHighToZLowFusedExpandMulStickLowering
     // (dim/64 tiles of a 64-element convert), so it is both the narrowest
     // level and the one worth keeping vectorizable and sequential.
     //
-    // bodyCost is per iteration of that innermost level: one 64-element
-    // stick tile converted once and stored to N slots, so the "whole tile"
-    // digit.
+    // bodyCost is per iteration of that innermost level: one 64-element tile
+    // loaded in f32, multiplied by the scalar if any, converted to dlf16 with
+    // saturation (a min and a max) once, and stored to N slots.
+    GenOpMix perValue = {{GenericOps::ConversionGop, 1},
+        {GenericOps::MinMaxGop, 2}, {GenericOps::MemGop, 1 + N}};
+    if (mulScalar != 1.0f)
+      perValue[GenericOps::MulGop] = 1;
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/std::min(loopRank - 1, (int64_t)2),
         /*collapseLastExclusiveDim=*/loopRank - 1,
-        {.minTripCountForParallel = 4, .bodyCost = 1000});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addSimd(
+                perValue, rewriter.getF32Type(), /*len=*/64)});
 
     // USS list: 1 read (input) + N writes (same output tensor/alloc, N
     // distinct instances so each can carry its own beforeStickLoop offset).
@@ -3401,13 +3432,24 @@ struct ZHighToZLowFusedConcatExpandStickLowering
       //
       // bodyCost is measured per iteration of the *innermost level of the
       // bounds handed over*, i.e. one iteration of outer level A-1, and that
-      // is both operand loops in full: seq times 128/64 tiles times a
-      // 64-element convert fanned out to N stick writes. Far past the "whole
-      // tile" digit, so 1000 is the honest floor rather than an estimate.
+      // is both operand loops in full: every 64-element tile of dims [A, R),
+      // loaded in f32, multiplied by the scalar if any, converted to dlf16
+      // with saturation and fanned out to N stick writes (one more for the
+      // plain concat result, if kept). A dynamic size there (seq) gets the
+      // benefit of the doubt.
+      int64_t numWrites = N + (concatWriteIdx ? 1 : 0);
+      GenOpMix perValue = {{GenericOps::ConversionGop, 1},
+          {GenericOps::MinMaxGop, 2}, {GenericOps::MemGop, 1 + numWrites}};
+      if (hasMulScalar)
+        perValue[GenericOps::MulGop] = 1;
+      WorkMix bodyCost =
+          WorkMix().addSimd(perValue, rewriter.getF32Type(), concatDims[R - 1]);
+      for (int64_t d = A; d < R - 1; ++d)
+        bodyCost.mul(concatDims[d]);
       KrnlParallelPlan plan(outerLoopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/maxId,
           /*collapseLastExclusiveDim=*/maxId,
-          {.minTripCountForParallel = 4, .bodyCost = 1000});
+          {.minTripCount = 4, .bodyCost = bodyCost});
       if (enableParallel) {
         plan.tryCreateParallel(create.krnl, op,
             "concat-expand-stick fused outer loop", outerLbs, outerUbs);
@@ -3587,11 +3629,17 @@ struct ZHighToZLowFusedUnstickSplitHeadsLowering
     // s (the conversion of the N sticks is unrolled inside the body, so s is
     // not a SIMD span). Single-level parallelism stays on the top two
     // levels, as in the other fused lowerings. bodyCost: one 64-element
-    // stick converted or copied per output.
+    // stick per output, converted to f32 or copied (counted as a conversion,
+    // a load and a store per vector).
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/3,
-        {.minTripCountForParallel = 4, .bodyCost = stickLen * N});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix()
+                            .addSimd({{GenericOps::ConversionGop, 1},
+                                         {GenericOps::MemGop, 2}},
+                                rewriter.getF32Type(), stickLen)
+                            .mul(N)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "unstick-split-heads fused loop", lbs, ubs);
@@ -3777,11 +3825,18 @@ struct ZHighToZLowFusedMulAddStickLowering
     // locations, so any run of levels may be collapsed (the tile itself is
     // fully unrolled in the body, so no level is a SIMD span). Single-level
     // parallelism stays on the top two levels, as in the other fused
-    // lowerings. bodyCost: one tile, with four reads and one write per value.
+    // lowerings. bodyCost: one tile: per value, two multiplies, an add,
+    // saturation (a min and a max) and a conversion, four f32 loads and a
+    // dlf16 store.
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/R,
-        {.minTripCountForParallel = 4, .bodyCost = 5 * tile});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::MulGop, 2}, {GenericOps::ArithmeticGop, 1},
+                    {GenericOps::MinMaxGop, 2}, {GenericOps::ConversionGop, 1},
+                    {GenericOps::MemGop, 5}},
+                rewriter.getF32Type(), tile)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "mul-add-stick fused loop", lbs, ubs);
