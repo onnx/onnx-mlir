@@ -877,7 +877,9 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
   zdnn_status status = ZDNN_OK;
   uint32_t S = zdnnx_get_transformed_dim(Q, E2);
   uint32_t HV = zdnnx_get_transformed_dim(V, E1);
-  uint32_t T = (tile_size < S) ? tile_size : S;
+  // T tiles SK, the K and V rows.
+  uint32_t SK_kt = zdnnx_get_transformed_dim(KT, transpose_kt ? E2 : E1);
+  uint32_t T = (tile_size < SK_kt) ? tile_size : SK_kt;
 
 #ifdef ZDNNX_DEBUG
   uint32_t SK = zdnnx_get_transformed_dim(mask, E1);
