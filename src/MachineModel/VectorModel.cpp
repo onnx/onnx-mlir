@@ -4,7 +4,7 @@
 
 //===-------- VectorModel.cpp - What SIMD ops the target supports ---------===//
 //
-// Copyright 2023-2024 The IBM Research Authors.
+// Copyright 2023-2026 The IBM Research Authors.
 //
 // =============================================================================
 
@@ -23,7 +23,7 @@ namespace onnx_mlir {
 
 int64_t VectorModel::getArchVL(Type elementType) const {
   if (!isSupported())
-    return 0;
+    return UNSUPPORTED;
   int64_t simdBitSize = getArchVectorBitWidth();
   int64_t typeBitSize = elementType.getIntOrFloatBitWidth();
   assert(simdBitSize >= typeBitSize && simdBitSize % typeBitSize == 0 &&
@@ -57,13 +57,12 @@ double VectorModel::getAvgArchVL(GenOpMix &genOps, Type elementType,
     }
     assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
     int64_t vl = getArchVL(genOp, elementType);
-    // If past last value, assume 1; otherwise use actual value.
     // Accumulate weighted scalar/vectorized num and vl length.
-    if (vl > 0)
+    if (vl > 1)
       vectorizedOpNum += num;
     else
       scalarOpNum += num;
-    // For VL, when an operation is scalar, it still process 1 element
+    // An op that does not vectorize still yields one value.
     int64_t processedValues = std::max(static_cast<int64_t>(1), vl);
     totProcessedValues += processedValues * num;
   }
@@ -76,6 +75,17 @@ double VectorModel::getAvgArchVL(GenOpMix &genOps, Type elementType,
         std::max(vectorizedOpNum / 2, static_cast<int64_t>(1));
   }
   return totNum != 0 ? (1.0 * totProcessedValues) / (1.0 * totNum) : 1.0;
+}
+
+int64_t VectorModel::getMaxUnrollVL(int64_t vectorRegisterPressure) const {
+  int64_t vrNum = getArchVectorRegisterNum();
+  if (vectorRegisterPressure >= vrNum)
+    return 1;
+  if (vectorRegisterPressure * 2 >= vrNum)
+    return 2;
+  if (vectorRegisterPressure * 4 >= vrNum)
+    return 4;
+  return 8;
 }
 
 // =============================================================================

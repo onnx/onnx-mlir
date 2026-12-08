@@ -14,6 +14,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/TargetParser/AArch64TargetParser.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/X86TargetParser.h"
 
@@ -1354,9 +1355,9 @@ std::string getTargetArchOption(bool forLLVMToolchain) {
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1)
       return "--march=systemz";
-    // On mac, llc --version seem to want aarch64 or arm64.
-    if (march == "apple-m1" || march == "apple-m2" || march == "apple-m3" ||
-        march == "apple-m4")
+    // On Apple silicon, llc wants aarch64 or arm64, for every apple-m* name
+    // (including ones newer than this LLVM knows, e.g. from --march=native).
+    if (isAppleSiliconArch(march))
       return "--march=arm64";
     // On x86, llc wants x86-64; the specific CPU is given with --mcpu.
     if (isX86Arch(march))
@@ -1374,9 +1375,13 @@ void setTargetCPU(const std::string &cpu) {
 
 void clearTargetCPU() { mcpu.clear(); }
 
-// As the LLVM tooling for Z may not support the latest, cap it by this
-// --mcpu=arch{MAX_LLVM_Z_ARCH_LEVEL} value.
-#define MAX_LLVM_Z_ARCH_LEVEL 14
+// The highest IBM Z level the LLVM onnx-mlir builds against
+// (utils/clone-mlir.sh) knows: arch15 (z17). A newer --march is given to the
+// LLVM tools as this level. Raise it when an LLVM upgrade adds a newer one.
+#define MAX_LLVM_Z_ARCH_LEVEL 15
+// TODO: z17 code generation (arch15) is used only with --test-compiler-opt
+// until it is measured on z17; otherwise z17 is compiled as arch14 (z16).
+#define DEFAULT_MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
   // With cpu only, return the mcpu value; without it, prepend with "--mcpu=".
@@ -1389,12 +1394,20 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
     // Handle special case for Z.
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1) {
-      // Cap at max supported LLVM level.
-      zArchNum = std::min(zArchNum, (int64_t)MAX_LLVM_Z_ARCH_LEVEL);
+      // Cap at the max supported LLVM level.
+      int64_t maxLevel = debugTestCompilerOpt ? MAX_LLVM_Z_ARCH_LEVEL
+                                              : DEFAULT_MAX_LLVM_Z_ARCH_LEVEL;
+      zArchNum = std::min(zArchNum, maxLevel);
       return str.append("arch" + std::to_string(zArchNum));
     }
     // Pass the x86 CPU given by --march (e.g. "znver3"), unless --mcpu is set.
     if (mcpu.empty() && march != "x86-64" && isX86Arch(march))
+      return str + march;
+    // Pass the Apple silicon CPU given by --march (e.g. "apple-m4"), unless
+    // --mcpu is set, if this LLVM knows it: llc replaces an unknown CPU by a
+    // generic one, which gives worse code than its default for the triple.
+    if (mcpu.empty() && isAppleSiliconArch(march) &&
+        llvm::AArch64::parseCpu(march))
       return str + march;
   }
   return (mcpu != "") ? str + mcpu : "";

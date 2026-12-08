@@ -8,24 +8,40 @@
 //
 // =============================================================================
 //
-// The model of the target being compiled for, in three parts:
+// The model of the target being compiled for, in three parts, each reached
+// through a static accessor:
 //
-//   VectorModel   (VectorModel.hpp):   which generic op vectorizes, and at
-//                                      what vector length.
-//   CostModel     (CostModel.hpp):     what one instruction of each generic op
-//                                      costs, in work units.
-//   ParallelModel (ParallelModel.hpp): what a parallel region costs and when
-//                                      one is worth it.
+//   simd()     VectorModel   (VectorModel.hpp):   which generic op vectorizes,
+//                                                 at what vector length, and
+//                                                 how many vector registers.
+//   cost()     CostModel     (CostModel.hpp):     what each generic op costs,
+//                                                 in work units, alone or in
+//                                                 a mix.
+//   parallel() ParallelModel (ParallelModel.hpp): what a parallel region costs
+//                                                 and when one is worth it.
 //
-// Each part is a base class with one subclass per target that differs: the
-// vector and cost subclasses implement their target's behavior, the parallel
-// subclasses only set their target's numbers. MachineModel::create is the only
-// place that decodes -march / -mcpu (and the triple) into a target, and picks
-// the subclass of each part for it.
+// The generic ops they are stated in are in GenericOps.hpp.
+//
+// Each part is a base class with one subclass per target that differs. A
+// subclass gives what is specific to its target: the vector and cost
+// subclasses implement their target's behavior (which ops vectorize, the
+// price of each op), the parallel subclasses only set their target's numbers.
+// The base class holds what is computed the same way for every target from
+// those answers (e.g. getAvgArchVL, getScalarWork, the command-line overrides
+// of the parallel model).
+//
+// MachineModel itself only holds the parts. MachineModel::create is the only
+// place that decodes -march / -mcpu (and the triple) into a target: it names
+// the target (getName) and picks the subclass of each part for it. A target
+// that is not measured shares the parts of the closest one that is (see the
+// table in MachineModel.cpp).
 //
 // Lifecycle: set once from the driver (configurePasses) before the pipeline
 // runs, immutable thereafter, and read from anywhere through the static
-// accessors, e.g. MachineModel::simd().getArchVL(type).
+// accessors, e.g. MachineModel::simd().getArchVL(type). These are target
+// constants and not pass state: derived from the command line, fixed before
+// the first pass runs and identical for every pass, which is why they are not
+// threaded through pattern constructors.
 //
 // The parts never read the global model: a part that needs another (e.g. the
 // cost of a SIMD span needs the vector lengths) takes it as a parameter. A
@@ -77,7 +93,9 @@ public:
   static const CostModel &cost() { return get().costModel(); }
   static const ParallelModel &parallel() { return get().parallelModel(); }
 
-  // Accessors on a given model, e.g. one returned by create.
+  // Accessors on a given model, e.g. one returned by create. getName is the
+  // target's name (e.g. "z17/arch15"); the parts' own names, where they have
+  // one (VectorModel::getName), name the unit they model.
   const std::string &getName() const { return name; }
   const VectorModel &vectModel() const { return *vectPart; }
   const CostModel &costModel() const { return *costPart; }

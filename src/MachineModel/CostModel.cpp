@@ -21,9 +21,9 @@ namespace {
 
 // The work of one instruction of each generic op, in work units, a SIMD
 // instruction priced as its scalar counterpart except for loads and stores,
-// which move more bytes (WorkMix counts how many instructions a span takes:
-// one per vector, or one per element for an op the target does not
-// vectorize). One digit of precision is enough.
+// which move more bytes (CostModel::getSimdWork counts how many instructions
+// a span takes: one per vector, or one per element for an op the target does
+// not vectorize). One digit of precision is enough.
 //
 // z17, from measurements per value (2026-11-23, sequential, f32, at ~0.1 ns per
 // work unit): Erf ~2.8 ns per value, SIMD on z, so ~110 per 4-wide

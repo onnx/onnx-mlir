@@ -115,12 +115,13 @@ struct TripCountProduct {
 //           f32Type, rowLen)
 //       .mul(numRows)
 //
-// Each op is priced by the target as it is added (instructions x price per
-// instruction, CostModel::getWorkPerInstruction), and the prices
-// are summed. Memory accesses are ops too (MemGop, one per load or store
-// instruction), and so are runtime calls (CallGop, one per call). The chain
-// reads left to right: mul multiplies everything added before it, not what
-// comes after, so a per-block overhead added after a mul is counted once.
+// Each mix is priced by the target's cost model as it is added
+// (CostModel::getScalarWork and getSimdWork: instructions x price per
+// instruction), and the prices are summed. Memory accesses are ops too (MemGop,
+// one per load or store instruction), and so are runtime calls (CallGop, one
+// per call). The chain reads left to right: mul multiplies everything added
+// before it, not what comes after, so a per-block overhead added after a mul is
+// counted once.
 //
 // A WorkMix is a TripCountProduct, with no data of its own: assigning it to
 // KrnlParallelCost::bodyCost keeps everything. Only a WorkMix has addScalar

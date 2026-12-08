@@ -22,9 +22,9 @@
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/DialectBuilder.hpp"
-#include "src/MachineModel/MachineModel.hpp"
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Dialect/ONNX/OnnxElementsAttrBuilder.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #define DEBUG_TYPE "lowering-to-krnl"
 
@@ -752,16 +752,8 @@ int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
                           << estimatedMaxVectorRegisterPressure << "\n");
 
   // Define a target max unroll as a function of register pressure.
-  int64_t unrollVL = 1;
-  int64_t vrNum = MachineModel::simd().getArchVectorRegisterNum();
-  if (estimatedMaxVectorRegisterPressure >= vrNum)
-    unrollVL = 1;
-  else if (estimatedMaxVectorRegisterPressure * 2 >= vrNum)
-    unrollVL = 2;
-  else if (estimatedMaxVectorRegisterPressure * 4 >= vrNum)
-    unrollVL = 4;
-  else
-    unrollVL = 8;
+  int64_t unrollVL =
+      MachineModel::simd().getMaxUnrollVL(estimatedMaxVectorRegisterPressure);
   int64_t totVL = archVL * unrollVL;
   // Refine unrolling factor so that it is suitable for short loops.
   if (isStatic && (staticSimdSize < unrollVL * archVL)) {

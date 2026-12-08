@@ -51,10 +51,10 @@ void ParallelModel::finalize() {
 //
 // Of these, only forkCost and the memcpy fields come from measurements
 // (forkCost with amodels/micro-bench/fork_cost, which links onnx-mlir's OpenMP
-// runtime); the collapse knobs keep the values they had for every target. The
-// time of a simple instruction, which converts the measured times into work
-// units, is an estimate as well until it is measured directly. Adding a target
-// is a subclass here and a line in MachineModel::create.
+// runtime); the collapse knobs are estimates, the same for every target.
+// Measured times are converted into work units at the time of a simple
+// instruction of the target's cost model (CostModel.hpp). Adding a target is a
+// subclass here and a line in MachineModel::create.
 
 // IBM z17 (arch15). Measured 2026-11-20 on Linux on Z, one thread per core,
 // default wait policy: an empty region costs 86 / 530 / 925 ns at 1 / 4 / 8
@@ -121,10 +121,10 @@ AppleMParallelModel::AppleMParallelModel() {
 // build without -march. Not measured. forkCost is a middle value between the
 // measured targets: ~0.56 us in DefaultCostModel's unit (0.07 ns), which the
 // non-Z targets use, ~0.8 us in z17's (0.1 ns), which z12 and z13 use; the
-// measured z17 region entry is 0.53 us at 4 threads. Regions are placed as
-// before, except that none is placed under a dynamic loop for little work per
-// entry: forkCostStatic is off until a generic (e.g. x86) target is measured.
-// Measuring one is a new subclass with its own forkCost and forkCostStatic on.
+// measured z17 region entry is 0.53 us at 4 threads. forkCostStatic is off: a
+// static region is placed by its trip counts alone, and only a region under a
+// dynamic loop must repay its fork per entry. Measuring a generic (e.g. x86)
+// target is a new subclass with its own forkCost and forkCostStatic on.
 GenericParallelModel::GenericParallelModel() {
   minParTripCountFloor = 0;
   minAmortWork = 32;

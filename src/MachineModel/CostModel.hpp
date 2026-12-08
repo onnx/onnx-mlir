@@ -12,22 +12,28 @@
 // of each generic op costs on the target, in work units. Reached through
 // MachineModel::cost().
 //
+// A base class with one subclass per measured target: a subclass gives the
+// price of one instruction of each op (getWorkPerInstruction, a table of
+// measurements); the base adds the prices up over a mix of ops, as scalar code
+// or over a SIMD span (getScalarWork, getSimdWork), the same way for every
+// target. Targets that are not measured use DefaultCostModel.
+//
 //===----------------------------------------------------------------------===//
 // Work units.
 //
 // Work is counted in work units: one unit is one simple instruction on the
 // target being compiled for, scalar or SIMD alike, as both take about the same
-// time (z17: ~0.1 ns, about two per cycle; Apple M4: ~0.06 ns). Every cost in
-// the machine model is in that target's own units, the fork cost of the
-// parallel model included: how many simple instructions one region entry
-// costs there.
+// time (z17: ~0.1 ns, about two per cycle; Apple M4: ~0.07 ns). Every cost in
+// the machine model is in the units of the target's cost model, the fork cost
+// of its parallel model included: how many simple instructions one region
+// entry costs there.
 //
 // A call site never states a cost. It states what one iteration of its body
 // does (KrnlParallelCost::bodyCost, built as a WorkMix in
 // KrnlParallelPlan.hpp): how many of each generic op (GenericOps), loads and
 // stores (MemGop) and runtime calls (CallGop) included, as scalar code or over
-// a SIMD span of a given type and length. The target prices each op
-// (CostModel::getScalarWork, getSimdWork), and the prices add up:
+// a SIMD span of a given type and length. The target's cost model prices each
+// op (getScalarWork, getSimdWork), and the prices add up:
 //
 //   work = sum over ops of instructions x price per instruction
 //          (CostModel::getWorkPerInstruction: 1 for a simple op, more for a
@@ -58,6 +64,7 @@ namespace onnx_mlir {
 
 class VectorModel;
 
+// Arithmetic on work and trip counts, here and in KrnlParallelPlan.hpp.
 // Products of large literal counts can overflow; saturate instead (a saturated
 // value is above any threshold and drives a quotient to 0).
 inline int64_t saturatingMul(int64_t a, int64_t b) {

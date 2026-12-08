@@ -4,15 +4,23 @@
 
 //===-------- VectorModel.hpp - What SIMD ops the target supports ---------===//
 //
-// Copyright 2023-2024 The IBM Research Authors.
+// Copyright 2023-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
 // The vector part of the machine model (MachineModel.hpp): which generic op
-// vectorizes on the target, and at what vector length. Does not need to be
-// exact (the LLVM backend can lower any vector code), but a rough idea of what
-// the target hardware eventually supports helps direct high level
-// optimizations. Reached through MachineModel::simd().
+// vectorizes on the target, at what vector length, and how many vector
+// registers there are. Does not need to be exact (the LLVM backend can lower
+// any vector code), but a rough idea of what the target hardware eventually
+// supports helps direct high level optimizations. Reached through
+// MachineModel::simd().
+//
+// A base class with one subclass per SIMD unit: the subclasses implement
+// what differs (which ops vectorize, register count and width); the base
+// holds what is computed from those for every target (getArchVL of a type,
+// getAvgArchVL, getMaxUnrollVL). "Arch" in a name means one hardware vector
+// register, as in archVL, as opposed to an unrolled group of them (unrollVL,
+// totVL = archVL * unrollVL).
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,13 +37,15 @@
 namespace onnx_mlir {
 
 //===----------------------------------------------------------------------===//
-// Generic vector model, refined for each supported machine type.
+// The vector model: a base, refined for each SIMD unit below.
 
 class VectorModel {
 public:
   virtual ~VectorModel() = default;
 
-  virtual std::string getArchName() const = 0;
+  // Name of the SIMD unit (e.g. "z-vector", "x86-avx2"), for debug output;
+  // the target's own name is MachineModel::getName.
+  virtual std::string getName() const = 0;
 
   // Determine if the machine has simd.
   bool isSupported() const { return getArchVectorRegisterNum() > 0; }
@@ -44,8 +54,8 @@ public:
   virtual bool requireCustomASM(
       GenericOps gop, mlir::Type elementType) const = 0;
 
-  // When querying Vector length for machines with unsupported simd, UNSUPPORTED
-  // (aka 0) is returned.
+  // The vector length of an op that does not vectorize: 1, as it processes
+  // one element.
   static const int64_t UNSUPPORTED = 1;
 
   // Number of vector registers available.
@@ -58,27 +68,29 @@ public:
 
   // Return the number of elements that can be processed in SIMD fashion
   // regardless of the operation. This is an upper bound and does not guarantee
-  // that an actual operation can provide this VL. A value of zero means no SIMD
-  // available.
-  virtual int64_t getArchVL(mlir::Type elementType) const;
+  // that an actual operation can provide this VL. UNSUPPORTED (1) on a target
+  // without SIMD.
+  int64_t getArchVL(mlir::Type elementType) const;
 
-  // Return the number of elements that can be processed in SIMD fashion if
-  // support exists. A value of zero means no SIMD available.
+  // Return the number of elements of `elementType` one instruction of `gop`
+  // processes: above 1 if it vectorizes, UNSUPPORTED (1) if it does not.
   virtual int64_t getArchVL(GenericOps gop, mlir::Type elementType) const = 0;
 
-  // Analyze the benefits of using SIMD on a list of generic ops in an algorithm
-  // where each op on the list occurs a given number of times. The function
-  // returns the weighted average vector length among the operations listed in
-  // the GenOps list, where each entry is a pair of generic operation and the
-  // number of times that generic operation was found. Note that scalar
-  // operation have a vector length of one in the weighted average as they still
-  // contribute one result.
-  // Max vector register pressure is also reported, either from an explicit
-  // mention in the genOps, or estimated as one vector register per vector
-  // operation.
+  // Average vector length of the ops in `genOps`, weighted by their counts; an
+  // op that does not vectorize counts with a vector length of 1, as it still
+  // yields one result. Also reports how many ops do and do not vectorize, and
+  // the max vector register pressure: the mix's
+  // EstimatedVectorRegisterPressure if given, else one register per two
+  // vector ops.
   double getAvgArchVL(GenOpMix &genOps, mlir::Type elementType,
       int64_t &vectorizedOpNum, int64_t &scalarOpNum,
       int64_t &maxVectorRegisterPressure) const;
+
+  // Largest unrollVL (1, 2, 4 or 8) for which `unrollVL` copies of a body that
+  // needs `vectorRegisterPressure` vector registers still fit in the target's
+  // vector registers (getArchVectorRegisterNum). 1 when even one copy does not
+  // fit, or the target has no SIMD.
+  int64_t getMaxUnrollVL(int64_t vectorRegisterPressure) const;
 
 protected:
   VectorModel() = default;
@@ -87,26 +99,25 @@ protected:
 // No support for SIMD.
 class NoVectorModel final : public VectorModel {
 public:
-  std::string getArchName() const override { return "no_vector"; }
+  using VectorModel::getArchVL;
+  std::string getName() const override { return "none"; }
   bool requireCustomASM(GenericOps gop, mlir::Type elementType) const override {
     return false;
   }
   int64_t getArchVectorRegisterNum() const override { return 0; }
   int64_t getArchVectorBitWidth() const override { return 0; }
-  int64_t getArchVL(mlir::Type elementType) const override {
-    return UNSUPPORTED;
-  }
   int64_t getArchVL(GenericOps gop, mlir::Type elementType) const override {
     return UNSUPPORTED;
   }
 };
 
-// Support for IBM Z servers.
+// Support for IBM Z servers: one model for every Z level, as their vector
+// facilities are modeled alike.
 
 class ZArch14VectorModel : public VectorModel {
 public:
   using VectorModel::getArchVL;
-  std::string getArchName() const override { return "z16/arch14 equivalent"; }
+  std::string getName() const override { return "z-vector"; }
   bool requireCustomASM(GenericOps gop, mlir::Type elementType) const override;
   int64_t getArchVectorRegisterNum() const override { return 32; }
   int64_t getArchVectorBitWidth() const override { return 128; }
@@ -122,7 +133,7 @@ using ZArch15VectorModel = ZArch14VectorModel;
 class SSE42x86VectorModel : public VectorModel {
 public:
   using VectorModel::getArchVL;
-  std::string getArchName() const override { return "x86-sse4.2"; }
+  std::string getName() const override { return "x86-sse4.2"; }
   bool requireCustomASM(GenericOps gop, mlir::Type elementType) const override;
   int64_t getArchVectorRegisterNum() const override { return 16; }
   int64_t getArchVectorBitWidth() const override { return 128; }
@@ -131,7 +142,7 @@ public:
 
 class AVX2x86VectorModel final : public SSE42x86VectorModel {
 public:
-  std::string getArchName() const override { return "x86-avx2"; }
+  std::string getName() const override { return "x86-avx2"; }
   int64_t getArchVectorBitWidth() const override { return 256; }
 };
 
@@ -140,7 +151,7 @@ public:
 class NeonVectorModel final : public VectorModel {
 public:
   using VectorModel::getArchVL;
-  std::string getArchName() const override { return "arm64-neon"; }
+  std::string getName() const override { return "arm64-neon"; }
   bool requireCustomASM(GenericOps gop, mlir::Type elementType) const override;
   int64_t getArchVectorRegisterNum() const override { return 32; }
   int64_t getArchVectorBitWidth() const override { return 128; }

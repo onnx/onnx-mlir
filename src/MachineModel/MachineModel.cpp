@@ -32,23 +32,25 @@ static bool hasX86AVX2(const std::string &arch, const std::string &cpu) {
   return llvm::is_contained(features, "avx2");
 }
 
-// The one decode of -march / -mcpu into a target.
+// The one decode of -march / -mcpu into a target: its name (getName) and the
+// subclass of each part.
 //
-//   target          vector       cost    parallel
-//   z >= 15         ZArch15      Z17     Z17
-//   z14             ZArch14      Z17     Z16
-//   z12, z13        ZArch12/13   Z17     Generic
-//   x86 with AVX2   AVX2         Default Generic
-//   x86             SSE4.2       Default Generic
-//   apple-m*        Neon         AppleM  AppleM
-//   aarch64, arm64  Neon         Default Generic
-//   other or none   NoVector     Default Generic
+//   -march / -mcpu    name         vector     cost     parallel
+//   arch15 and up     z17/arch15   ZArch15    Z17      Z17
+//   arch14            z16/arch14   ZArch14    Z17      Z16
+//   arch12, arch13    z14/arch12,  ZArch12/13 Z17      Generic
+//                     z15/arch13
+//   x86 with AVX2     x86-avx2     AVX2       Default  Generic
+//   x86               x86-sse4.2   SSE4.2     Default  Generic
+//   apple-m*          apple-m*     Neon       AppleM   AppleM
+//   aarch64, arm64    arm64        Neon       Default  Generic
+//   other or none     generic      NoVector   Default  Generic
 //
-// IBM Z by its arch number (from --march, else the deprecated --mcpu); x86 by
-// an x86 --march known to LLVM; Apple silicon by an apple-m* --march (what
-// --march=native gives on a Mac). The op prices are measured on z17, used by
-// every IBM Z target, and on Apple silicon, which is also the default
-// (DefaultCostModel) for every target not measured.
+// IBM Z by its arch number (from --march, else the deprecated --mcpu; z16 is
+// arch14, z17 arch15); x86 by an x86 --march known to LLVM, with AVX2 if the
+// CPU has it; Apple silicon by an apple-m* --march (what --march=native gives
+// on a Mac). Default is DefaultCostModel; Generic is the parallel model of a
+// target without measured numbers.
 /*static*/ std::unique_ptr<MachineModel> MachineModel::create(
     const std::string &triple, const std::string &arch,
     const std::string &cpu) {
@@ -107,7 +109,7 @@ static bool hasX86AVX2(const std::string &arch, const std::string &cpu) {
     const ParallelModel &p = model->parallelModel();
     llvm::dbgs() << "machine model " << model->getName() << " for triple \""
                  << triple << "\" arch \"" << arch << "\" cpu \"" << cpu
-                 << "\": SIMD arch " << model->vectModel().getArchName()
+                 << "\": vector " << model->vectModel().getName()
                  << ", minParTripCountFloor " << p.minParTripCountFloor
                  << ", minAmortWork " << p.minAmortWork << ", maxForkCount "
                  << p.maxForkCount << ", forkCost " << p.forkCost
