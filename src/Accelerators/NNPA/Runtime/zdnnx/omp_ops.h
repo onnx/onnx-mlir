@@ -21,9 +21,6 @@
 #include "zdnnx_ops.h"
 #include "zdnnx_ops_private.h"
 
-// Find the chips that zAIU threads are bound to. Called by zdnnx_init.
-void zdnnx_omp_init();
-
 // Get the number of threads for multiple zAIUs.
 uint32_t zdnnx_get_num_zaiu_threads();
 

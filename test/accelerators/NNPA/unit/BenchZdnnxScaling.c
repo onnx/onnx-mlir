@@ -211,8 +211,8 @@ static void print_placement(int num_threads) {
 }
 
 // Rewrite the activation inputs in place from num_threads threads, each one a
-// chunk, so that they sit in the caches of all chips, as in a model where they
-// are the outputs of a previous multi-zAIU op.
+// chunk, so that they sit in the caches of the chips of these threads, as in a
+// model where they are the outputs of a previous op run with as many zAIUs.
 static void scatter_inputs(Case *c, int num_threads) {
   for (int i = 0; i < c->num_tensors - 1; ++i) {
     if (!(c->act_mask & (1u << i)))
@@ -271,8 +271,8 @@ int main(int argc, char **argv) {
           "  -m: add a matmul case [B,M,K]x[K,N], B defaults to 1\n"
           "  -e: add add and sigmoid cases [1,M,N] 3DS, or [M,N,E2,E1] 4D\n"
           "  -s: add an sdpa3d case Q [B,S,64], K,V [B,SK,64], Mask [BM,S,SK]\n"
-          "  -r: before each call, rewrite the inputs from threads on all "
-          "chips\n",
+          "  -r: before each call, rewrite the inputs from as many threads as "
+          "the call uses\n",
           argv[0]);
       return 2;
     }
@@ -370,7 +370,7 @@ int main(int argc, char **argv) {
         CHECK_ZDNN(run_case(c));
       for (int i = 0; i < iters; ++i) {
         if (remote)
-          scatter_inputs(c, max_threads);
+          scatter_inputs(c, thread_counts[k]);
         double t0 = now_us();
         CHECK_ZDNN(run_case(c));
         times[i] = now_us() - t0;

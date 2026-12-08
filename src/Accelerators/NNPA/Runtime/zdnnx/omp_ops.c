@@ -15,20 +15,14 @@
 
 #ifdef ZDNNX_WITH_OMP
 
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE // sched_setaffinity, sched_getcpu
-#endif
-
 #include <assert.h>
 #include <math.h>
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __linux__
-#include <sched.h>
-#endif
 
+#include "chip_binding.h"
 #include "omp_ops.h"
 #include "seq_ops.h"
 #include "zdnnx.h"
@@ -84,117 +78,6 @@ static uint32_t zdnnx_get_min_num_threads_per_zaiu() {
       "[zdnnx] min_num_threads_per_zaiu: %d\n", zdnnx_min_num_threads_per_zaiu);
 #endif
   return zdnnx_min_num_threads_per_zaiu;
-}
-
-// -----------------------------------------------------------------------------
-// Binding zAIU threads to chips
-// -----------------------------------------------------------------------------
-
-// Each chip has one zAIU, used by the CPUs of that chip. Unless the user binds
-// OpenMP threads, zdnnx binds the thread with team index t > 0 of each of its
-// regions to the chip t places after the chip of the master. The master
-// stays unbound, as it is the caller's thread. Binding through libomp
-// (OMP_PROC_BIND) would also do, but then a region whose team size differs
-// from the previous one costs about 10 us more. OMP_PROC_BIND=false turns
-// the binding off.
-#ifdef __linux__
-#define ZDNNX_MAX_CHIPS 64
-static int zdnnx_num_chips = 0; // 0 when binding is off.
-static cpu_set_t zdnnx_chip_cpus[ZDNNX_MAX_CHIPS];
-static int8_t zdnnx_cpu_chip[CPU_SETSIZE];
-static __thread int zdnnx_bound_chip = -1;
-
-// Read a sysfs CPU list such as "14-23,102-105".
-static bool read_cpu_list(const char *path, cpu_set_t *set) {
-  FILE *f = fopen(path, "r");
-  if (!f)
-    return false;
-  CPU_ZERO(set);
-  int lo, hi, n = 0;
-  while (fscanf(f, "%d", &lo) == 1) {
-    char sep = '\n';
-    hi = lo;
-    if (fscanf(f, "%c", &sep) == 1 && sep == '-') {
-      if (fscanf(f, "%d", &hi) != 1)
-        break;
-      if (fscanf(f, "%c", &sep) != 1)
-        sep = '\n';
-    }
-    for (int cpu = lo; cpu <= hi && cpu < CPU_SETSIZE; ++cpu, ++n)
-      CPU_SET(cpu, set);
-    if (sep != ',')
-      break;
-  }
-  fclose(f);
-  return n > 0;
-}
-#endif
-
-void zdnnx_omp_init() {
-#ifdef __linux__
-  const char *user_bind[] = {
-      "OMP_PLACES", "OMP_PROC_BIND", "GOMP_CPU_AFFINITY", "KMP_AFFINITY"};
-  for (int i = 0; i < 4; ++i)
-    if (getenv(user_bind[i]))
-      return;
-  cpu_set_t allowed;
-  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
-    return;
-  memset(zdnnx_cpu_chip, -1, sizeof(zdnnx_cpu_chip));
-  int n = 0;
-  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-    if (!CPU_ISSET(cpu, &allowed) || zdnnx_cpu_chip[cpu] >= 0)
-      continue;
-    char path[96];
-    cpu_set_t package;
-    snprintf(path, sizeof(path),
-        "/sys/devices/system/cpu/cpu%d/topology/package_cpus_list", cpu);
-    if (!read_cpu_list(path, &package)) {
-      snprintf(path, sizeof(path),
-          "/sys/devices/system/cpu/cpu%d/topology/core_siblings_list", cpu);
-      if (!read_cpu_list(path, &package))
-        return;
-    }
-    if (n == ZDNNX_MAX_CHIPS || !CPU_ISSET(cpu, &package))
-      return;
-    CPU_AND(&zdnnx_chip_cpus[n], &package, &allowed);
-    for (int c = cpu; c < CPU_SETSIZE; ++c)
-      if (CPU_ISSET(c, &zdnnx_chip_cpus[n]))
-        zdnnx_cpu_chip[c] = n;
-    ++n;
-  }
-  zdnnx_num_chips = (n >= 2) ? n : 0;
-#ifdef ZDNNX_DEBUG
-  printf("[zdnnx] binding zAIU threads to %d chips\n", zdnnx_num_chips);
-#endif
-#endif
-}
-
-// Chip of the calling thread, to pass to zdnnx_bind_zaiu_thread in the
-// region that this thread starts.
-static inline int zdnnx_get_master_chip() {
-#ifdef __linux__
-  if (zdnnx_num_chips) {
-    int cpu = sched_getcpu();
-    if (cpu >= 0 && cpu < CPU_SETSIZE && zdnnx_cpu_chip[cpu] >= 0)
-      return zdnnx_cpu_chip[cpu];
-  }
-#endif
-  return 0;
-}
-
-// Called by every thread of a zdnnx region before it uses its zAIU.
-static inline void zdnnx_bind_zaiu_thread(int master_chip) {
-#ifdef __linux__
-  int tid = omp_get_thread_num();
-  if (!zdnnx_num_chips || tid == 0)
-    return;
-  int chip = (master_chip + tid) % zdnnx_num_chips;
-  if (chip == zdnnx_bound_chip)
-    return;
-  sched_setaffinity(0, sizeof(cpu_set_t), &zdnnx_chip_cpus[chip]);
-  zdnnx_bound_chip = chip;
-#endif
 }
 
 // -----------------------------------------------------------------------------
