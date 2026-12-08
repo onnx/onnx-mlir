@@ -6,7 +6,8 @@ add_onnx_mlir_library(OMMlirDialects
   IndexExprBuilder.cpp
   DialectBuilder.cpp
   VectorMachineSupport.cpp
-  ParallelMachineSupport.cpp
+  GenericOps.cpp
+  MachineModel.cpp
 
   DEPENDS
   OMKrnlIncGen

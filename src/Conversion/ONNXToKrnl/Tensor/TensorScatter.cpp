@@ -90,11 +90,13 @@ public:
     // the loop index at 'axis', and every other dimension is copied as-is),
     // and only reads from 'update' and 'write_indices', so the loop nest is
     // safe to parallelize over any subset of its dimensions.
-    // bodyCost 1: one innermost iteration is a load, some index arithmetic,
-    // and a store.
+    // bodyCost: one innermost iteration is a scalar load, ~2 scalar ops of
+    // index arithmetic, and a store.
     KrnlParallelPlan plan = KrnlParallelPlan::noCollapse(loopDef,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
-        {.minTripCountForParallel = 4, .bodyCost = 1});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addScalar(
+                {{GenericOps::ScalarOnlyGop, 2}, {GenericOps::MemGop, 2}})});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "tensor scatter", lbs, ubs);
 

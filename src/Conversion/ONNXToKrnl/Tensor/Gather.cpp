@@ -4,7 +4,7 @@
 
 //===---------------- Gather.cpp - Lowering Gather Op ---------------------===//
 //
-// Copyright 2020-2024 The IBM Research Authors.
+// Copyright 2020-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -117,13 +117,16 @@ struct ONNXGatherOpLowering : public OpConversionPattern<ONNXGatherOp> {
     // element exactly once and reads only operands, so the whole nest is
     // order-independent and the collapse claim can be the whole window.
     //
-    // bodyCost 10: one innermost iteration loads an index, clamps it with a
-    // compare and a select or two, loads through the resulting non-affine
-    // access function, and stores -- a handful of ops, not a plain copy.
+    // bodyCost: one innermost iteration loads an index, clamps it with a
+    // compare and two selects, loads through the resulting non-affine access
+    // function (~3 scalar ops of address arithmetic), and stores.
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/outputRank,
         /*collapseLastExclusiveDim=*/outputRank,
-        {.minTripCountForParallel = 4, .bodyCost = 10});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addScalar(
+                {{GenericOps::CompareGop, 1}, {GenericOps::SelectGop, 2},
+                    {GenericOps::ScalarOnlyGop, 3}, {GenericOps::MemGop, 3}})});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "gather", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
@@ -244,13 +247,21 @@ private:
     DimsExpr ubs(outDims.begin(), outDims.begin() + outerRank);
     // Each (ii, jj) writes its own disjoint K-element slice of the output and
     // reads only operands, so the whole outer nest is order-independent and
-    // the collapse claim is the whole window. bodyCost is K: one iteration
-    // copies K elements (plus one index load and clamp, negligible against a
-    // literal K of at least minRowCopyBytes).
+    // the collapse claim is the whole window. bodyCost: one iteration is a
+    // memcpy of K elements, plus the index load and clamp and the two offsets,
+    // which matter near minRowCopyBytes.
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/outerRank,
         /*collapseLastExclusiveDim=*/outerRank,
-        {.minTripCountForParallel = 4, .bodyCost = K.getLiteral()});
+        {.minTripCount = 4,
+            .bodyCost =
+                WorkMix()
+                    .addScalar({{GenericOps::CompareGop, 1},
+                        {GenericOps::SelectGop, 2},
+                        {GenericOps::ScalarOnlyGop, 4}, {GenericOps::MemGop, 1},
+                        {GenericOps::CallGop, 1}})
+                    .addSimd({{GenericOps::MemGop, 2}}, data.getType(),
+                        K.getLiteral())});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "gather rows", lbs, ubs);
     create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
