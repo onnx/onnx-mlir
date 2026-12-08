@@ -146,10 +146,11 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     }
     GenOpMix sliceOps = {{GenericOps::MemGop, 2}};
     if (reduction != "none") {
-      GenericOps combineGop = reduction == "mul" ? GenericOps::MulGop
-                              : (reduction == "max" || reduction == "min")
-                                  ? GenericOps::MinMaxGop
-                                  : GenericOps::ArithmeticGop;
+      GenericOps combineGop = GenericOps::ArithmeticGop;
+      if (reduction == "mul")
+        combineGop = GenericOps::MulGop;
+      else if (reduction == "max" || reduction == "min")
+        combineGop = GenericOps::MinMaxGop;
       sliceOps = {{GenericOps::MemGop, 3}, {combineGop, 1}};
     }
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
