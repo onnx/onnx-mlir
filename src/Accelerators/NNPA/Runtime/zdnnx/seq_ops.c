@@ -155,15 +155,22 @@ zdnn_status zdnnx_seq_unary_elementwise(const zdnn_ztensor *input,
   uint32_t ts_e4 = 0, ts_e3 = 0, ts_e2 = 0, ts_e1 = 0;
   select_tile_sizes(input, &ts_e4, &ts_e3, &ts_e2, &ts_e1);
 
-  // Prepare split information.
+  // Prepare split information, unless no tile size is set.
   zdnnx_split_info si_x, si_y;
-  zdnnx_prepare_split_info(
-      &si_x, input, ts_e4, ts_e3, ts_e2, ts_e1, "UnaryElementwise X");
-  zdnnx_prepare_split_info(
-      &si_y, output, ts_e4, ts_e3, ts_e2, ts_e1, "UnaryElementwise Y");
+  bool one_tile = (ts_e4 | ts_e3 | ts_e2 | ts_e1) == 0;
+#ifdef ZDNNX_DEBUG
+  one_tile = false; // Prepare it anyway, to print it.
+#endif
+  if (!one_tile) {
+    zdnnx_prepare_split_info(
+        &si_x, input, ts_e4, ts_e3, ts_e2, ts_e1, "UnaryElementwise X");
+    zdnnx_prepare_split_info(
+        &si_y, output, ts_e4, ts_e3, ts_e2, ts_e1, "UnaryElementwise Y");
+    one_tile = zdnnx_has_one_tile(&si_x);
+  }
 
   // No splitting, call the zdnn op without any changes.
-  if (zdnnx_has_one_tile(&si_x)) {
+  if (one_tile) {
     zdnn_status status;
     if (op_type == ZDNNX_EXP_OP)
       status = zdnn_exp(input, output);
@@ -252,17 +259,24 @@ zdnn_status zdnnx_seq_binary_elementwise(const zdnn_ztensor *input_a,
   uint32_t ts_e4 = 0, ts_e3 = 0, ts_e2 = 0, ts_e1 = 0;
   select_tile_sizes(input_a, &ts_e4, &ts_e3, &ts_e2, &ts_e1);
 
-  // Prepare split information.
+  // Prepare split information, unless no tile size is set.
   zdnnx_split_info si_a, si_b, si_y;
-  zdnnx_prepare_split_info(
-      &si_a, input_a, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise A");
-  zdnnx_prepare_split_info(
-      &si_b, input_b, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise B");
-  zdnnx_prepare_split_info(
-      &si_y, output, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise Y");
+  bool one_tile = (ts_e4 | ts_e3 | ts_e2 | ts_e1) == 0;
+#ifdef ZDNNX_DEBUG
+  one_tile = false; // Prepare it anyway, to print it.
+#endif
+  if (!one_tile) {
+    zdnnx_prepare_split_info(
+        &si_a, input_a, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise A");
+    zdnnx_prepare_split_info(
+        &si_b, input_b, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise B");
+    zdnnx_prepare_split_info(
+        &si_y, output, ts_e4, ts_e3, ts_e2, ts_e1, "BinaryElementwise Y");
+    one_tile = zdnnx_has_one_tile(&si_a);
+  }
 
   // No splitting, call the zdnn op without any changes.
-  if (zdnnx_has_one_tile(&si_a)) {
+  if (one_tile) {
     zdnn_status status;
     if (op_type == ZDNNX_ADD_OP)
       status = zdnn_add(input_a, input_b, output);
@@ -349,13 +363,21 @@ zdnn_status zdnnx_seq_softmax(const zdnn_ztensor *input, void *save_area,
   uint32_t ts_e4 = 0, ts_e3 = 0, ts_e2 = 0;
   select_tile_sizes(input, &ts_e4, &ts_e3, &ts_e2, NULL);
 
-  // Prepare split information
+  // Prepare split information, unless no tile size is set.
   zdnnx_split_info si_x, si_y;
-  zdnnx_prepare_split_info(&si_x, input, ts_e4, ts_e3, ts_e2, 0, "Softmax X");
-  zdnnx_prepare_split_info(&si_y, output, ts_e4, ts_e3, ts_e2, 0, "Softmax Y");
+  bool one_tile = (ts_e4 | ts_e3 | ts_e2) == 0;
+#ifdef ZDNNX_DEBUG
+  one_tile = false; // Prepare it anyway, to print it.
+#endif
+  if (!one_tile) {
+    zdnnx_prepare_split_info(&si_x, input, ts_e4, ts_e3, ts_e2, 0, "Softmax X");
+    zdnnx_prepare_split_info(
+        &si_y, output, ts_e4, ts_e3, ts_e2, 0, "Softmax Y");
+    one_tile = zdnnx_has_one_tile(&si_x);
+  }
 
   // No splitting, call the zdnn softmax without any changes.
-  if (zdnnx_has_one_tile(&si_x)) {
+  if (one_tile) {
 #ifdef ZDNNX_DEBUG
     printf("[Softmax] calling the original zdnn softmax.\n");
 #endif
@@ -438,14 +460,22 @@ zdnn_status zdnnx_seq_matmul(const zdnn_ztensor *input_a,
   select_tile_sizes(output, &ts_e4, NULL, transpose_a ? NULL : &ts_e2,
       transpose_b ? NULL : &ts_e1);
 
+  // Prepare split information, unless no tile size is set.
   zdnnx_split_info si_a, si_b, si_c, si_y;
-  zdnnx_prepare_split_info(&si_a, input_a, ts_e4, 0, ts_e2, 0, "MatMul A");
-  zdnnx_prepare_split_info(&si_b, input_b, ts_e4, 0, 0, ts_e1, "MatMul B");
-  zdnnx_prepare_split_info(&si_c, input_c, ts_e4, 0, 0, ts_e1, "MatMul C");
-  zdnnx_prepare_split_info(&si_y, output, ts_e4, 0, ts_e2, ts_e1, "MatMul Y");
+  bool one_tile = (ts_e4 | ts_e2 | ts_e1) == 0;
+#ifdef ZDNNX_DEBUG
+  one_tile = false; // Prepare it anyway, to print it.
+#endif
+  if (!one_tile) {
+    zdnnx_prepare_split_info(&si_a, input_a, ts_e4, 0, ts_e2, 0, "MatMul A");
+    zdnnx_prepare_split_info(&si_b, input_b, ts_e4, 0, 0, ts_e1, "MatMul B");
+    zdnnx_prepare_split_info(&si_c, input_c, ts_e4, 0, 0, ts_e1, "MatMul C");
+    zdnnx_prepare_split_info(&si_y, output, ts_e4, 0, ts_e2, ts_e1, "MatMul Y");
+    one_tile = zdnnx_has_one_tile(&si_a) && zdnnx_has_one_tile(&si_b);
+  }
 
   // No splitting, call the zdnn matmul without any changes.
-  if (zdnnx_has_one_tile(&si_a) && zdnnx_has_one_tile(&si_b)) {
+  if (one_tile) {
 #ifdef ZDNNX_DEBUG
     printf("[MatMul] calling the original zdnn matmul.\n");
 #endif
