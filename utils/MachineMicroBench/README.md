@@ -22,7 +22,7 @@ Files: `models.py` generates the benchmark models as ONNX-dialect MLIR, from pat
 
 ## Measuring a target
 
-On an idle machine; each run writes its logs and `summary.txt` into `--out` (default `results/<script>-<date>`). `--march` defaults to `native`; give it where onnx-mlir's LLVM does not know the CPU (e.g. `--march=apple-m4` on a newer Mac).
+On an idle machine, from any directory, e.g. the build directory: each run writes its logs and `summary.txt` into `--out` (default `results/<script>-<date>` under the current directory), and nothing next to the scripts. `--march` defaults to `native`; give it where onnx-mlir's LLVM does not know the CPU (e.g. `--march=apple-m4` on a newer Mac).
 
 ```bash
 python3 cost.py                        # a few minutes

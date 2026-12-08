@@ -30,9 +30,11 @@
 import argparse
 import collections
 import os
+import sys
 
-import common
-import models
+sys.dont_write_bytecode = True  # No __pycache__ next to the scripts.
+import common  # noqa: E402
+import models  # noqa: E402
 
 COPIES = 8
 SIZES = [4, 8, 16, 32, 64, 128, 256, 512, 1024]

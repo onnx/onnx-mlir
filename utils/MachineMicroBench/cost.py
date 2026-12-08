@@ -26,9 +26,11 @@
 
 import argparse
 import os
+import sys
 
-import common
-import models
+sys.dont_write_bytecode = True  # No __pycache__ next to the scripts.
+import common  # noqa: E402
+import models  # noqa: E402
 
 S, COPIES = 4096, 8  # 1 MB per tensor: well above the profile's 1 us, in L2.
 
