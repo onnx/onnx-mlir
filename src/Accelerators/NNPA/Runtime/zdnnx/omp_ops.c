@@ -68,6 +68,18 @@ void zdnnx_set_num_zaiu_threads(uint32_t num_threads) {
 // own chip wrote.
 #define ZDNNX_ELTWISE_MIN_SPLIT_BYTES (64 * 1024)
 
+// A tensor with fewer than 16 rows (E2) leaves most of each 32-row page empty,
+// and runs faster on one zAIU up to about 80 KB, even with its data on other
+// chips: at 8T, a [1,1,1024] add takes 2.3 us unsplit and 3.3 us split, a
+// [1,32,1024] add (same size, full pages) 4.3 and 3.4 us.
+static bool is_big_eltwise_tensor(
+    const zdnn_ztensor *t, const uint32_t *shape) {
+  uint64_t min_bytes = ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
+  if (shape[E2] < 16)
+    min_bytes = min_bytes * 3 / 2;
+  return t->buffer_size >= min_bytes;
+}
+
 static uint32_t zdnnx_get_min_num_threads_per_zaiu() {
   if (zdnnx_min_num_threads_per_zaiu > 0)
     return zdnnx_min_num_threads_per_zaiu;
@@ -604,7 +616,7 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
 
   uint32_t input_shape[4];
   zdnnx_get_transformed_shape(input, input_shape);
-  bool isBigTensor = input->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
+  bool isBigTensor = is_big_eltwise_tensor(input, input_shape);
 
   // Reshape the input tensor by collapsing dimensions into E4, so that we
   // have enough parallel works and reuse is always possible.
@@ -692,7 +704,7 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
 
   uint32_t input_shape[4];
   zdnnx_get_transformed_shape(input_a, input_shape);
-  bool isBigTensor = input_a->buffer_size >= ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
+  bool isBigTensor = is_big_eltwise_tensor(input_a, input_shape);
 
   // Reshape the input tensor by collapsing dimensions into E4, so that we
   // have enough parallel works and reuse is always possible.
