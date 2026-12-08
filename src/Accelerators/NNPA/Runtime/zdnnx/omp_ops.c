@@ -175,15 +175,12 @@ static inline zdnn_status compute_tile_sizes_for_matmul(
   return ZDNN_OK;
 }
 
-// Time in us of one tile [m,K]x[K,n] on one z17 zAIU: a fit over 14 shapes
-// (fixed cost, MACs, A reads), within 10% for most of them. When M is split,
-// the CPU copies the A tile (if K is more than one stick) and the Y tile (if
-// n is), at about 0.05 and 0.03 us/KB once the data is on other chips.
-static double get_matmul_tile_cost(
+// When M is split, the CPU copies the A tile (if K is more than one stick) and
+// the Y tile (if n is), at about 0.05 and 0.03 us/KB once the data is on other
+// chips. m is in whole pages.
+static double get_matmul_copy_cost(
     uint32_t m, uint32_t K, uint32_t n, bool split_m) {
-  // The zAIU works on whole pages of 32 rows.
-  m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
-  double t = 3.2 + 0.483e-6 * m * K * n + 0.0287e-3 * m * K;
+  double t = 0;
   double stick_kb = AIU_BYTES_PER_STICK / 1024.;
   uint32_t k_sticks = CEIL(K, AIU_2BYTE_CELLS_PER_STICK);
   uint32_t n_sticks = CEIL(n, AIU_2BYTE_CELLS_PER_STICK);
@@ -194,37 +191,74 @@ static double get_matmul_tile_cost(
   return t;
 }
 
+// Time in us of one tile [m,K]x[K,n] on one z17 zAIU: a fit over 14 shapes
+// (fixed cost, MACs, A reads), within 10% for most of them.
+static double get_matmul_tile_cost(
+    uint32_t m, uint32_t K, uint32_t n, bool split_m) {
+  // The zAIU works on whole pages of 32 rows.
+  m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
+  double t = 3.2 + 0.483e-6 * m * K * n + 0.0287e-3 * m * K;
+  return t + get_matmul_copy_cost(m, K, n, split_m);
+}
+
+// Same for a quantized matmul with int8 B: a fit over 20 shapes with K = 1024
+// and 2048 (fixed cost, MACs, B reads, A reads), within 7% for most of them.
+// The zAIU computes 128 int8 columns at a time and reads B in sticks of 64.
+static double get_quantized_matmul_tile_cost(
+    uint32_t m, uint32_t K, uint32_t n, bool split_m) {
+  m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
+  uint32_t n128 = CEIL(n, 128) * 128;
+  uint32_t n64 = CEIL(n, AIU_2BYTE_CELLS_PER_STICK) * AIU_2BYTE_CELLS_PER_STICK;
+  double t =
+      1.04 + 0.283e-6 * m * K * n128 + 3.56e-6 * K * n64 + 2.03e-6 * m * K;
+  return t + get_matmul_copy_cost(m, K, n, split_m);
+}
+
+typedef double (*matmul_tile_cost_fn)(
+    uint32_t m, uint32_t K, uint32_t n, bool split_m);
+
+// Running a parallel region on p bound threads: 2.4 us on 2, 3.4 on 4 and 5.2
+// on 8, measured with quantized matmul tiles of known cost.
+static double get_region_cost(uint32_t p) { return 1.6 + 0.45 * p; }
+
 // Choose the M and N tile sizes (0 for no split) for BT batches of
 // [M,K]x[K,N] that minimize the time of the thread with the most tiles.
 // N tiles need no copy but repeat the A reads and the fixed cost on every
 // zAIU, so M tiles win when K is large or N has too few sticks for all
 // threads. On 8 zAIUs, [512,1536]x[1536,384] gets 8 tiles of 64 rows (N tiles
 // of 64 would leave 2 zAIUs idle), and [512,384]x[384,1536] 8 tiles of 192
-// columns.
+// columns. Small matmuls may use fewer tiles than threads. N tiles are
+// multiples of n_unit columns.
 static void choose_matmul_tile_sizes(uint32_t BT, uint32_t M, uint32_t K,
-    uint32_t N, uint32_t num_threads, uint32_t *ts_e2, uint32_t *ts_e1) {
-  // Starting a parallel region.
-  const double region_cost = 2.0;
-  double best = CEIL(BT, num_threads) * get_matmul_tile_cost(M, K, N, false) +
-                ((BT > 1) ? region_cost : 0);
+    uint32_t N, uint32_t num_threads, matmul_tile_cost_fn cost,
+    bool can_split_m, uint32_t n_unit, uint32_t *ts_e2, uint32_t *ts_e1) {
+  double best =
+      CEIL(BT, num_threads) * cost(M, K, N, false) +
+      ((BT > 1) ? get_region_cost((BT < num_threads) ? BT : num_threads) : 0);
   *ts_e2 = 0;
   *ts_e1 = 0;
-  for (uint32_t mt = 1; mt <= num_threads; ++mt) {
+  uint32_t max_mt = can_split_m ? num_threads : 1;
+  for (uint32_t mt = 1; mt <= max_mt; ++mt) {
     uint32_t tm = CEIL(CEIL(M, mt), AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
     uint32_t MT = CEIL(M, tm);
-    uint32_t nt = (BT * MT < num_threads) ? num_threads / (BT * MT) : 1;
-    uint32_t tn = CEIL(CEIL(N, nt), AIU_2BYTE_CELLS_PER_STICK) *
-                  AIU_2BYTE_CELLS_PER_STICK;
-    uint32_t NT = CEIL(N, tn);
-    if (MT * NT == 1)
-      continue;
-    double t = CEIL(BT * MT * NT, num_threads) *
-                   get_matmul_tile_cost(tm, K, tn, MT > 1) +
-               region_cost;
-    if (t < best) {
-      best = t;
-      *ts_e2 = (MT > 1) ? tm : 0;
-      *ts_e1 = (NT > 1) ? tn : 0;
+    for (uint32_t nt = 1; nt <= num_threads; ++nt) {
+      uint32_t tn = CEIL(CEIL(N, nt), n_unit) * n_unit;
+      uint32_t NT = CEIL(N, tn);
+      if (MT * NT == 1)
+        continue;
+      uint32_t num_tiles = BT * MT * NT;
+      // Uneven rounds of N tiles measure up to 30% slower than modeled, e.g.
+      // [3,512,384]x[384,1536] on 8 zAIUs: 106 us with 15 tiles, 81 with 6.
+      if (num_tiles > num_threads && NT > 1)
+        continue;
+      double t =
+          CEIL(num_tiles, num_threads) * cost(tm, K, tn, MT > 1) +
+          get_region_cost((num_tiles < num_threads) ? num_tiles : num_threads);
+      if (t < best) {
+        best = t;
+        *ts_e2 = (MT > 1) ? tm : 0;
+        *ts_e1 = (NT > 1) ? tn : 0;
+      }
     }
   }
 }
@@ -274,7 +308,8 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
                  BS == zdnnx_get_transformed_dim(output, E4);
   if (by_cost)
     choose_matmul_tile_sizes(BS, zdnnx_get_transformed_dim(input_a, E2),
-        zdnnx_get_transformed_dim(input_a, E1), N, num_threads, &ts_e2, &ts_e1);
+        zdnnx_get_transformed_dim(input_a, E1), N, num_threads,
+        get_matmul_tile_cost, true, AIU_2BYTE_CELLS_PER_STICK, &ts_e2, &ts_e1);
 
   zdnnx_split_info si_a, si_b, si_c, si_y;
   zdnnx_prepare_split_info(&si_a, input_a, ts_e4, 0, ts_e2, 0, "MatMul A");
@@ -405,6 +440,25 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
       input_c, &ts_e4, &ts_e2, &ts_e1, &split_bs_only, &split_m, &split_n);
   if (ts_status != ZDNN_OK)
     return ts_status;
+  // An int8 tile is not copied: an int8 A is not split along M, and an int8 C
+  // tile must be whole int8 sticks of 128 elements.
+  bool int8_a = (input_a->transformed_desc->type == ZDNN_BINARY_INT8);
+  bool int8_c = (input_c->transformed_desc->type == ZDNN_BINARY_INT8);
+  uint32_t n_unit =
+      int8_c ? 2 * AIU_2BYTE_CELLS_PER_STICK : AIU_2BYTE_CELLS_PER_STICK;
+  ts_e1 = CEIL(ts_e1, n_unit) * n_unit;
+  // When the batches do not fill the zAIUs and M and N fit on a zAIU, choose
+  // the M and N tiles by cost and run all tiles in one parallel loop.
+  uint32_t num_threads = zdnnx_get_num_zaiu_threads();
+  uint32_t BS = zdnnx_get_transformed_dim(input_a, E4);
+  uint32_t N = zdnnx_get_transformed_dim(input_b, E1);
+  bool by_cost = !split_bs_only && !split_m &&
+                 N <= zdnnx_get_nnpa_max_dim_size(E1) &&
+                 BS == zdnnx_get_transformed_dim(output, E4);
+  if (by_cost)
+    choose_matmul_tile_sizes(BS, zdnnx_get_transformed_dim(input_a, E2),
+        zdnnx_get_transformed_dim(input_a, E1), N, num_threads,
+        get_quantized_matmul_tile_cost, !int8_a, n_unit, &ts_e2, &ts_e1);
 
   zdnnx_split_info si_a, si_b, si_c, si_y;
   zdnnx_prepare_split_info(
@@ -435,11 +489,39 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
   // Every region uses the whole zAIU team, even with fewer tiles: with bound
   // threads (OMP_PROC_BIND), a region whose team size differs from the
   // previous one costs about 10 us in libomp.
-  uint32_t num_threads = zdnnx_get_num_zaiu_threads();
+  int master_chip = zdnnx_get_master_chip();
+  if (by_cost) {
+    zdnn_status status = ZDNN_OK;
+#pragma omp parallel for num_threads(num_threads)
+    for (uint32_t i = 0; i < BT * MT * NT; ++i) {
+      zdnnx_bind_zaiu_thread(master_chip);
+      uint32_t bs = i / (MT * NT), m = (i / NT) % MT, n = i % NT;
+      zdnnx_tile ta, tb, tc, ty;
+      zdnnx_set_tile(&si_a, &ta, NULL, bs, 0, m, 0);
+      zdnnx_set_tile(&si_b, &tb, NULL, (is_stacked) ? bs : 0, 0, 0, n);
+      zdnnx_set_tile(&si_c, &tc, NULL, (is_stacked) ? bs : 0, 0, 0, n);
+      zdnnx_set_tile(&si_y, &ty, NULL, bs, 0, m, n);
+      zdnnx_copy_data_to_tile(&ta);
+      zdnnx_copy_data_to_tile(&tb);
+      zdnnx_copy_data_to_tile(&tc);
+      zdnn_status s = zdnn_quantized_matmul_op(&ta.data, &tb.data, &tc.data,
+          op_type, clip_min, clip_max, disable_clipping, dequantize,
+          pre_computed, NULL, &ty.data);
+      zdnnx_copy_data_to_full(&ty);
+      zdnnx_free_tile_buffer(&ta);
+      zdnnx_free_tile_buffer(&tb);
+      zdnnx_free_tile_buffer(&tc);
+      zdnnx_free_tile_buffer(&ty);
+      if (s != ZDNN_OK) {
+#pragma omp atomic write
+        status = s;
+      }
+    }
+    return status;
+  }
+
   // Iterate over the tiles along the first dim of A.
   // Only enable parallelism at this level if there are enough work.
-
-  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_threads) if (split_bs_only)
   for (uint32_t bs = 0; bs < BT; ++bs) {
     zdnnx_bind_zaiu_thread(master_chip);
