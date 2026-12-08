@@ -545,13 +545,18 @@ zdnn_status zdnnx_seq_matmul(const zdnn_ztensor *input_a,
 
 #define PAGE_4K 4096
 #define HUGE_PAGE_SIZE (1024 * 1024)
+// Smallest size of a scratch buffer taken from the memory cache. The cache
+// saves the page faults of large buffers, but its lock and its buffers, shared
+// by the threads on all chips, slow down the many small buffers of parallel
+// tiles (e.g. 16 decode heads on 8 threads: 43 us with the cache, 27 without).
+#define CACHED_SCRATCH_MIN_SIZE HUGE_PAGE_SIZE
 
 static void *huge_page_malloc_4k(size_t size) {
   if (size == 0)
     return malloc(size);
   // Reuse a block freed by an earlier call when the size is in the cached
   // range. Cached blocks are 4 KB aligned, and 1 MB aligned from 1 MB up.
-  void *ptr = OMCacheTryAlloc(size);
+  void *ptr = size >= CACHED_SCRATCH_MIN_SIZE ? OMCacheTryAlloc(size) : NULL;
   if (ptr)
     return ptr;
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
@@ -629,15 +634,18 @@ static void broadcast_column_to_tile(
 // clear it, so that freeing it again (e.g. at the final cleanup, after a
 // failed re-create) does nothing.
 static void free_ztensor(zdnn_ztensor *zt) {
-  // Consistency check of the ztensor (see swap_ztensor_buffers); the free
-  // below does not depend on buffer_size.
+  // Consistency check of the ztensor (see swap_ztensor_buffers): the free
+  // below depends on buffer_size, the size given to huge_page_malloc_4k.
   assert((!zt->buffer ||
              zt->buffer_size == zdnn_getsize_ztensor(zt->transformed_desc)) &&
          "ztensor buffer_size does not match its descriptor");
-  // Return the buffer to the cache, which finds it by address; a buffer the
-  // cache does not own is freed. OMCacheFree rather than OMCacheFreeSized:
-  // here the size is not tied to the allocation by construction.
-  OMCacheFree(zt->buffer);
+  // A buffer below CACHED_SCRATCH_MIN_SIZE is not from the cache, so it is
+  // freed without the cache lock. A larger one goes back to the cache, which
+  // finds it by address and frees it if it does not own it.
+  if (zt->buffer_size >= CACHED_SCRATCH_MIN_SIZE)
+    OMCacheFree(zt->buffer);
+  else
+    free(zt->buffer);
   free(zt->pre_transformed_desc);
   free(zt->transformed_desc);
   memset(zt, 0, sizeof(*zt));
@@ -690,7 +698,8 @@ static zdnn_status create_3ds_ztensor(
   return rc;
 }
 
-static zdnn_status create_2ds_zero_bias(
+// Helper to create a 2DS ztensor and allocate its buffer, not initialized.
+static zdnn_status create_2ds_ztensor(
     uint32_t s, uint32_t n, zdnn_ztensor *zt) {
   zdnn_tensor_desc *pre = malloc(sizeof(zdnn_tensor_desc));
   zdnn_tensor_desc *trans = malloc(sizeof(zdnn_tensor_desc));
@@ -716,9 +725,55 @@ static zdnn_status create_2ds_zero_bias(
     return ZDNN_ALLOCATION_FAILURE;
   }
   zt->buffer_size = buf_size;
-  memset(zt->buffer, 0, zt->buffer_size);
   zt->is_transformed = true;
   return ZDNN_OK;
+}
+
+static zdnn_status create_2ds_zero_bias(
+    uint32_t s, uint32_t n, zdnn_ztensor *zt) {
+  zdnn_status rc = create_2ds_ztensor(s, n, zt);
+  if (rc == ZDNN_OK)
+    memset(zt->buffer, 0, zt->buffer_size);
+  return rc;
+}
+
+// Rows of a ztensor with E3 = 1, held either one per batch element (E4 > 1,
+// E2 = 1), each in its own stick pages, or packed along E2 (E4 = 1).
+typedef struct {
+  char *buffer;
+  bool batched;
+  uint32_t NC; // Sticks per row.
+  uint32_t PB; // Pages along E2.
+} ztensor_rows;
+
+static void init_ztensor_rows(ztensor_rows *r, const zdnn_ztensor *zt) {
+  r->buffer = (char *)zt->buffer;
+  r->batched = zdnnx_get_transformed_dim(zt, E4) > 1;
+  r->NC = CEIL(zdnnx_get_transformed_dim(zt, E1), AIU_2BYTE_CELLS_PER_STICK);
+  r->PB = CEIL(zdnnx_get_transformed_dim(zt, E2), AIU_STICKS_PER_PAGE);
+}
+
+// Stick of row `row` and columns [64 c, 64 c + 64).
+static inline char *get_row_stick(
+    const ztensor_rows *r, uint32_t row, uint32_t c) {
+  uint32_t e4 = r->batched ? row : 0;
+  uint32_t e2 = r->batched ? 0 : row;
+  uint64_t page = ((uint64_t)e4 * r->NC + c) * r->PB + e2 / AIU_STICKS_PER_PAGE;
+  return r->buffer + page * AIU_PAGESIZE_IN_BYTES +
+         (e2 % AIU_STICKS_PER_PAGE) * AIU_BYTES_PER_STICK;
+}
+
+// Copy row b / h of src to row b of dst for b in [0, B). Both have the same
+// E1.
+static void copy_rows(
+    const zdnn_ztensor *src, zdnn_ztensor *dst, uint32_t B, uint32_t h) {
+  ztensor_rows rs, rd;
+  init_ztensor_rows(&rs, src);
+  init_ztensor_rows(&rd, dst);
+  for (uint32_t b = 0; b < B; ++b)
+    for (uint32_t c = 0; c < rd.NC; ++c)
+      memcpy(get_row_stick(&rd, b, c), get_row_stick(&rs, b / h, c),
+          AIU_BYTES_PER_STICK);
 }
 
 // Basic SDPA: Output = Softmax(Q * KT + Mask) * V
@@ -814,6 +869,90 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     status = zdnnx_matmul_op(&probs, V, &bias2, MATMUL_OP_ADDITION, output);
   free_ztensor(&bias2);
   free_ztensor(&probs);
+
+  return status;
+}
+
+// SDPA with one query row (S = 1, e.g. in decoding), inputs as in
+// sdpa_3d_basic. A [B, 1, SK] ztensor has stick pages with one valid row, and
+// the zAIU time of an op follows its pages, so:
+// - the mask is added by the first matmul as its bias [B, SK], which has the
+//   layout of [B, 1, SK]: the mask itself, or a copy of the mask entry of each
+//   batch element if the mask is broadcast;
+// - the softmax runs on the rows packed into [1, B, SK], on 32 times fewer
+//   pages, and its result is copied back to [B, 1, SK] for the matmul with V.
+static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
+    const zdnn_ztensor *KT, const zdnn_ztensor *mask, const zdnn_ztensor *V,
+    bool transpose_kt, zdnn_ztensor *output) {
+#ifdef ZDNNX_DEBUG
+  printf(
+      "[SDPA3D One Row, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
+#endif
+  zdnn_status status = ZDNN_OK;
+
+  uint32_t B = zdnnx_get_transformed_dim(Q, E4);
+  uint32_t SK = transpose_kt ? zdnnx_get_transformed_dim(KT, E2)
+                             : zdnnx_get_transformed_dim(KT, E1);
+  uint32_t HV = zdnnx_get_transformed_dim(V, E1);
+  uint32_t BM = zdnnx_get_transformed_dim(mask, E4);
+  assert(B % BM == 0 && "B must be divisible by BM for broadcasting");
+
+  zdnn_ztensor scores = {0}, packed_scores = {0}, packed_probs = {0},
+               mask_rows = {0}, bias2 = {0};
+  zdnn_tensor_desc mask_bias_pre, mask_bias_trans;
+  zdnn_ztensor mask_bias;
+  const zdnn_ztensor *bias = &mask_bias;
+
+  // scores = Q * KT + mask (or Q * K + mask when transpose_kt)
+  status = create_3ds_ztensor(B, 1, SK, &scores, NULL);
+  if (status == ZDNN_OK && BM == B) {
+    zdnn_init_pre_transformed_desc(
+        ZDNN_2DS, mask->pre_transformed_desc->type, &mask_bias_pre, B, SK);
+    status = zdnn_generate_transformed_desc(&mask_bias_pre, &mask_bias_trans);
+    zdnn_init_ztensor(&mask_bias_pre, &mask_bias_trans, &mask_bias);
+    mask_bias.buffer = mask->buffer;
+    mask_bias.buffer_size = zdnn_getsize_ztensor(&mask_bias_trans);
+    mask_bias.is_transformed = true;
+    assert(
+        mask_bias.buffer_size == zdnn_getsize_ztensor(mask->transformed_desc) &&
+        "mask [B, 1, SK] and bias [B, SK] must have the same layout");
+  } else if (status == ZDNN_OK) {
+    status = create_2ds_ztensor(B, SK, &mask_rows);
+    if (status == ZDNN_OK)
+      copy_rows(mask, &mask_rows, B, B / BM);
+    bias = &mask_rows;
+  }
+  if (status == ZDNN_OK) {
+    if (transpose_kt)
+      status = zdnnx_matmul_transpose_op(
+          Q, KT, bias, 0, 1, MATMUL_OP_ADDITION, &scores);
+    else
+      status = zdnnx_matmul_op(Q, KT, bias, MATMUL_OP_ADDITION, &scores);
+  }
+  free_ztensor(&mask_rows);
+
+  // probs = softmax(scores), on packed rows, back in the scores buffer.
+  if (status == ZDNN_OK)
+    status = create_3ds_ztensor(1, B, SK, &packed_scores, NULL);
+  if (status == ZDNN_OK)
+    status = create_3ds_ztensor(1, B, SK, &packed_probs, NULL);
+  if (status == ZDNN_OK) {
+    copy_rows(&scores, &packed_scores, B, 1);
+    status =
+        zdnnx_softmax(&packed_scores, NULL, SOFTMAX_ACT_NONE, &packed_probs);
+  }
+  if (status == ZDNN_OK)
+    copy_rows(&packed_probs, &scores, B, 1);
+  free_ztensor(&packed_scores);
+  free_ztensor(&packed_probs);
+
+  // output = probs * V
+  if (status == ZDNN_OK)
+    status = create_2ds_zero_bias(B, HV, &bias2);
+  if (status == ZDNN_OK)
+    status = zdnnx_matmul_op(&scores, V, &bias2, MATMUL_OP_ADDITION, output);
+  free_ztensor(&bias2);
+  free_ztensor(&scores);
 
   return status;
 }
@@ -1155,7 +1294,10 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
 
   uint32_t S = zdnnx_get_transformed_dim(Q, E2);
   uint32_t tile_size = 1024;
-  // sdpa_3d_basic handles a broadcasting mask by itself.
+  // sdpa_3d_one_row and sdpa_3d_basic handle a broadcasting mask by
+  // themselves.
+  if (!use_basic && S == 1)
+    return sdpa_3d_one_row(Q, KT, mask, V, transpose_kt, output);
   if (use_basic || S <= tile_size)
     return sdpa_3d_basic(Q, KT, mask, V, transpose_kt, output);
 
