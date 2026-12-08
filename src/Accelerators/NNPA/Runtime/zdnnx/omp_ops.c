@@ -181,6 +181,8 @@ static inline zdnn_status compute_tile_sizes_for_matmul(
 // n is), at about 0.05 and 0.03 us/KB once the data is on other chips.
 static double get_matmul_tile_cost(
     uint32_t m, uint32_t K, uint32_t n, bool split_m) {
+  // The zAIU works on whole pages of 32 rows.
+  m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
   double t = 3.2 + 0.483e-6 * m * K * n + 0.0287e-3 * m * K;
   double stick_kb = AIU_BYTES_PER_STICK / 1024.;
   uint32_t k_sticks = CEIL(K, AIU_2BYTE_CELLS_PER_STICK);
