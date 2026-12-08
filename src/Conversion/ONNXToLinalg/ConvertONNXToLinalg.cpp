@@ -63,6 +63,8 @@ struct ConvertONNXToLinalgPass
         patterns, typeConverter, context, linalgOps, useLinalgPath);
     populateLoweringONNXConstantOpToLinalgPattern(
         patterns, typeConverter, context, linalgOps, useLinalgPath);
+    populateLoweringONNXExpandOpToLinalgPattern(
+        patterns, typeConverter, context, linalgOps, useLinalgPath);
     populateLoweringONNXIdentityOpToLinalgPattern(
         patterns, typeConverter, context, linalgOps, useLinalgPath);
     populateLoweringONNXReshapeOpToLinalgPattern(patterns, typeConverter,
