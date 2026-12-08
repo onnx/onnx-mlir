@@ -44,9 +44,9 @@
 #include "src/Conversion/KrnlToLLVM/ConvertKrnlToLLVM.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 #include "src/Dialect/Krnl/KrnlOps.hpp"
-#include "src/MachineModel/MachineModel.hpp"
 #include "src/Dialect/ONNX/ONNXDialect.hpp"
 #include "src/Dialect/ONNX/ONNXOps.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 #include "src/Pass/Passes.hpp"
 
 using namespace mlir;

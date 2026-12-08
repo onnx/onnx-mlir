@@ -1379,8 +1379,11 @@ void clearTargetCPU() { mcpu.clear(); }
 // (utils/clone-mlir.sh) knows: arch15 (z17). A newer --march is given to the
 // LLVM tools as this level. Raise it when an LLVM upgrade adds a newer one.
 #define MAX_LLVM_Z_ARCH_LEVEL 15
-// TODO: z17 code generation (arch15) is used only with --test-compiler-opt
-// until it is measured on z17; otherwise z17 is compiled as arch14 (z16).
+// TODO: z17 code generation (arch15) is used only with --test-compiler-opt;
+// otherwise z17 is compiled as arch14 (z16). Measured slower than arch14 on
+// z17 (granite-embedding-97m-r2, 2026-12-08: CPU +4%, from
+// unstick-split-heads +13%, Where +26%, mul-add-stick +9%). Revisit with a
+// newer LLVM.
 #define DEFAULT_MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
