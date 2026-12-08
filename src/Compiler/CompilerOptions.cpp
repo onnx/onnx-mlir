@@ -880,9 +880,9 @@ static llvm::cl::opt<bool> parallelForkCostStaticOpt(
 
 static llvm::cl::opt<bool, true> disableGemmSmallNOpt("disable-gemm-small-n",
     llvm::cl::desc(
-        "Lower Gemm with a small static N (number of output columns) and a\n"
-        "static K with the generic tiled kernel instead of the small-N kernel\n"
-        "(default=false)."),
+        "Disable the small-N Gemm kernel (Gemm with a small static N, the\n"
+        "number of output columns, and a static K); use the generic tiled\n"
+        "kernel instead (default=false)."),
     llvm::cl::location(disableGemmSmallN), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirCommonOptions));
 

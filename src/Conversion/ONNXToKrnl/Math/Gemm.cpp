@@ -141,16 +141,36 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
   // Here every output is a dot product of a row of A with a row of B taken as
   // [N,K]: B itself with transB, a transposed copy of B otherwise (N x K
   // elements, against M x N x K multiply-adds). Both rows are contiguous along
-  // K, so the kernel vectorizes along K. It processes R rows at a time, keeping
-  // their R x N vector accumulators in registers (each loaded vector of B then
-  // serves R rows), reduces them once per row, applies alpha and the bias in
-  // registers, and stores each row. Row blocks are split across threads.
+  // K, so the kernel vectorizes along K. M is tiled by rowsPerBlock: each
+  // block of rows keeps its rowsPerBlock x N vector accumulators in registers
+  // (each loaded vector of B then serves rowsPerBlock rows), reduces them once
+  // per row, applies alpha and the bias in registers, and stores each row.
+  // Row blocks are split across threads.
+  //
+  // In pseudo-code, with VL the vector length, kv = K - K % VL the part of K
+  // done in full vectors, and RB = rowsPerBlock:
+  //
+  //   bNK[N,K] = transB ? B : transpose(B)  // at compile time if B constant
+  //   parallel for m0 = 0; m0 < M - M % RB; m0 += RB:  // row blocks
+  //     acc[r][j] = vec(0)                   for r < RB, j < N
+  //     for k = 0; k < kv; k += VL:          // SIMD along K
+  //       a[r] = A[m0 + r, k : k + VL]       for r < RB
+  //       for j < N:
+  //         b = bNK[j, k : k + VL]           // each b serves RB rows
+  //         acc[r][j] += a[r] * b            for r < RB
+  //     for r < RB:                          // epilogue, per row
+  //       y[j] = hsum(acc[r][j])             for j < N
+  //       y[j] += A[m0 + r, t] * bNK[j, t]   for j < N, kv <= t < K
+  //       Y[m0 + r, j] = alpha * y[j] + beta * C[m0 + r, j]  // C broadcast
+  //                                          // stored VL outputs at a time
+  //   for m = M - M % RB; m < M; ++m:        // remaining rows, one at a time
+  //     same as a row block with RB = 1
 
   // Largest N handled by the small-N path.
   static constexpr int64_t smallNMaxN = 16;
 
-  // Rows per block: R x N accumulators, plus R vectors of A and one of B,
-  // must fit in the vector registers, with a few to spare.
+  // Rows per block: rowsPerBlock x N accumulators, plus rowsPerBlock vectors
+  // of A and one of B, must fit in the vector registers, with a few to spare.
   static int64_t smallNRowsPerBlock(int64_t N) {
     int64_t regs = VectorMachineSupport::getArchVectorRegisterNum();
     return std::clamp<int64_t>((regs - 4) / (N + 1), 1, 8);
@@ -191,7 +211,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
     int64_t VL = create.vec.getArchVectorLength(elementType);
     int64_t kVecs = K / VL;          // Full vectors along K.
     int64_t kTailStart = kVecs * VL; // Scalar tail [kTailStart, K).
-    int64_t R = smallNRowsPerBlock(N);
+    int64_t rowsPerBlock = smallNRowsPerBlock(N);
     float alphaLit = adaptor.getAlpha().convertToFloat();
     float betaLit = adaptor.getBeta().convertToFloat();
     bool hasBias = shapeHelper.hasBias && betaLit != 0.0;
@@ -211,10 +231,10 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
     // B as [N,K]: B itself with transB. Otherwise B transposed: at compile
     // time into a new constant when B is an ONNX constant (the usual case for
     // weights), else copied transposed into a buffer once per call.
-    Value BT = B;
+    Value bNK = B;
     std::string bReport;
     if (!adaptor.getTransB()) {
-      MemRefType btType = MemRefType::get({N, K}, elementType);
+      MemRefType bNKType = MemRefType::get({N, K}, elementType);
       auto bConstOp =
           mlir::cast<ONNXGemmOp>(op).getB().getDefiningOp<ONNXConstantOp>();
       std::optional<Attribute> bVal;
@@ -224,17 +244,17 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
         OnnxElementsAttrBuilder elementsBuilder(rewriter.getContext());
         ElementsAttr transposed =
             elementsBuilder.transpose(mlir::cast<ElementsAttr>(*bVal), {1, 0});
-        BT = create.krnl.constant(btType, "constant_",
+        bNK = create.krnl.constant(bNKType, "constant_",
             ElementsAttrBuilder::toDenseElementsAttr(transposed));
         bReport = " and B transposed at compile time";
       } else {
-        BT = create.mem.alignedAlloc(btType, BUFFER_ALIGN);
+        bNK = create.mem.alignedAlloc(bNKType, BUFFER_ALIGN);
         ValueRange loops = create.krnl.defineLoops(2);
         create.krnl.iterateIE(loops, loops, {LitIE(0), LitIE(0)},
             {LitIE(N), LitIE(K)},
             [&](const KrnlBuilder &createKrnl, ValueRange jk) {
               Value val = createKrnl.load(B, {jk[1], jk[0]});
-              createKrnl.store(val, BT, {jk[0], jk[1]});
+              createKrnl.store(val, bNK, {jk[0], jk[1]});
             });
         bReport = " and B transposed at runtime";
       }
@@ -243,7 +263,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
         "small-N gemm with N=" + std::to_string(N) + " and simd along K" +
             bReport);
 
-    // Compute rows [row0, row0 + numRows), numRows <= R a literal.
+    // Compute rows [row0, row0 + numRows), numRows <= rowsPerBlock a literal.
     auto genRows = [&](const KrnlBuilder &createKrnl, Value row0,
                        int64_t numRows) {
       MultiDialectBuilder<KrnlBuilder, MathBuilder, VectorBuilder> create(
@@ -273,7 +293,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
                 aVecs.emplace_back(create.vec.load(vecType, A, {rows[r], k}));
               SmallVector<Value, 32> next(iterArgs.begin(), iterArgs.end());
               for (int64_t j = 0; j < N; ++j) {
-                Value bVec = create.vec.load(vecType, BT, {cst(j), k});
+                Value bVec = create.vec.load(vecType, bNK, {cst(j), k});
                 for (int64_t r = 0; r < numRows; ++r)
                   next[r * N + j] =
                       create.vec.fma(aVecs[r], bVec, next[r * N + j]);
@@ -306,13 +326,13 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
               [&](Value a, Value b) { return create.math.add(a, b); }, sums);
           Value sum = sums[0];
           for (int64_t t = kTailStart; t < K; ++t) {
-            Value aT = create.vec.broadcast(
+            Value aTail = create.vec.broadcast(
                 vecType, create.krnl.load(A, {row, cst(t)}));
-            Value bT = zeroVec;
+            Value bTail = zeroVec;
             for (int64_t l = 0; l < VL; ++l)
-              bT = create.vec.insertElement(
-                  bT, create.krnl.load(BT, {cst(j + l), cst(t)}), l);
-            sum = create.vec.fma(aT, bT, sum);
+              bTail = create.vec.insertElement(
+                  bTail, create.krnl.load(bNK, {cst(j + l), cst(t)}), l);
+            sum = create.vec.fma(aTail, bTail, sum);
           }
           if (alphaLit != 1.0)
             sum = create.math.mul(sum, create.vec.broadcast(vecType, alphaVal));
@@ -341,9 +361,9 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
                                         acc[r * N + j])
                                   : zeroVal;
           for (int64_t t = kTailStart; t < K; ++t) {
-            Value aT = create.krnl.load(A, {row, cst(t)});
-            Value bT = create.krnl.load(BT, {cst(j), cst(t)});
-            sum = create.math.add(sum, create.math.mul(aT, bT));
+            Value aTail = create.krnl.load(A, {row, cst(t)});
+            Value bTail = create.krnl.load(bNK, {cst(j), cst(t)});
+            sum = create.math.add(sum, create.math.mul(aTail, bTail));
           }
           if (alphaLit != 1.0)
             sum = create.math.mul(sum, alphaVal);
@@ -358,18 +378,20 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
       }
     };
 
-    // Blocks of R rows, split across threads: whole rows per thread, so each
-    // writes a contiguous range of Y. One iteration does R x N dot products
-    // of K elements, plus their reductions and epilogue.
-    // No full block when M is a literal smaller than R.
-    IndexExpr numBlocks = M.floorDiv(R);
-    if (!(M.isLiteral() && M.getLiteral() < R)) {
+    // Blocks of rowsPerBlock rows, split across threads: whole rows per
+    // thread, so each writes a contiguous range of Y. One iteration does
+    // rowsPerBlock x N dot products of K elements, plus their reductions and
+    // epilogue.
+    // No full block when M is a literal smaller than rowsPerBlock.
+    IndexExpr numBlocks = M.floorDiv(rowsPerBlock);
+    if (!(M.isLiteral() && M.getLiteral() < rowsPerBlock)) {
       ValueRange blockLoop = create.krnl.defineLoops(1);
-      // Work of one block of R rows, as genRows emits it. Over the full
-      // vectors of K: per vector, R loads of A, N loads of B and R x N FMAs.
-      // Over the scalar tail of K: per output and element, a multiply-add and
-      // two loads. Then per output: a horizontal sum (only with full vectors),
-      // alpha and the bias when present, and the store.
+      // Work of one block of rowsPerBlock rows, as genRows emits it. Over the
+      // full vectors of K: per vector, rowsPerBlock loads of A, N loads of B
+      // and rowsPerBlock x N FMAs. Over the scalar tail of K: per output and
+      // element, a multiply-add and two loads. Then per output: a horizontal
+      // sum (only with full vectors), alpha and the bias when present, and the
+      // store.
       GenOpMix epilogue = {{GenericOps::MemGop, 1}};
       if (alphaLit != 1.0)
         epilogue[GenericOps::MulGop] += 1;
@@ -381,13 +403,14 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
       }
       WorkMix blockWork =
           WorkMix()
-              .addSimd(
-                  {{GenericOps::FmaGop, R * N}, {GenericOps::MemGop, R + N}},
+              .addSimd({{GenericOps::FmaGop, rowsPerBlock * N},
+                           {GenericOps::MemGop, rowsPerBlock + N}},
                   elementType, kTailStart)
               .addScalar({{GenericOps::FmaGop, 1}, {GenericOps::MemGop, 2}},
-                  R * N * (K - kTailStart))
-              .addScalar({{GenericOps::SumAcrossGop, 1}}, kVecs > 0 ? R * N : 0)
-              .addSimd(epilogue, elementType, R * N);
+                  rowsPerBlock * N * (K - kTailStart))
+              .addScalar({{GenericOps::SumAcrossGop, 1}},
+                  kVecs > 0 ? rowsPerBlock * N : 0)
+              .addSimd(epilogue, elementType, rowsPerBlock * N);
       // The trip count floor is low: the fork-cost test on blockWork decides,
       // and two blocks with a long K may well be worth a region.
       auto plan = KrnlParallelPlan::noCollapse(blockLoop, /*first*/ 0,
@@ -399,13 +422,15 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
           {numBlocks}, [&](const KrnlBuilder &createKrnl, ValueRange ind) {
             MathBuilder createMath(createKrnl);
             genRows(createKrnl,
-                createMath.mul(ind[0], createMath.constantIndex(R)), R);
+                createMath.mul(ind[0], createMath.constantIndex(rowsPerBlock)),
+                rowsPerBlock);
           });
     }
-    // The last M % R rows, one at a time.
-    if (R > 1 && !(M.isLiteral() && M.getLiteral() % R == 0)) {
+    // The last M % rowsPerBlock rows, one at a time.
+    if (rowsPerBlock > 1 &&
+        !(M.isLiteral() && M.getLiteral() % rowsPerBlock == 0)) {
       ValueRange tailLoop = create.krnl.defineLoops(1);
-      create.krnl.iterateIE(tailLoop, tailLoop, {numBlocks * R}, {M},
+      create.krnl.iterateIE(tailLoop, tailLoop, {numBlocks * rowsPerBlock}, {M},
           [&](const KrnlBuilder &createKrnl, ValueRange ind) {
             genRows(createKrnl, ind[0], 1);
           });
