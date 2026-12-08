@@ -99,7 +99,7 @@ int64_t collapseMinParTripCountFloor;                  // common for both
 int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
 int64_t parallelForkCost;                              // common for both
-bool parallelForkTestStatic;                           // common for both
+int64_t parallelForkCostStatic = -1;                   // common for both
 bool disableGemmSmallN;                                // common for both
 int64_t parallelExpectedThreads = -1;                  // onnx-mlir only;
                                                        // set by --parallel=<N>
@@ -847,26 +847,42 @@ static llvm::cl::opt<int64_t, true> parallelForkCostOpt("parallel-fork-cost",
     llvm::cl::desc(
         "Cost of entering one parallel region, in work units (about one\n"
         "simple instruction each, scalar or SIMD). A region under a loop with\n"
-        "a dynamic trip count is only placed when its work per entry repays\n"
-        "this cost (default=-1, meaning use the target's own value)."),
+        "a trip count known only at run time is only placed when its work\n"
+        "per thread repays this cost; see also --parallel-fork-cost-static.\n"
+        "=1 turns these checks off: every region repays a cost of 1, so\n"
+        "regions are placed by their trip counts alone, as before the fork\n"
+        "cost model. Default=-1, meaning use the target's own value."),
     llvm::cl::location(parallelForkCost), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
-static llvm::cl::opt<bool, true> parallelForkTestStaticOpt(
-    "parallel-fork-test-static",
+// Stored as -1 (not given: use the target's own value), 0 or 1.
+//
+// true keeps a nest sequential unless parallel is estimated to be about 2x
+// faster on 4 threads, fork cost included. false can be faster when threads
+// start more cheaply than the target's fork cost assumes, or when an op's
+// work is underestimated; lit tests on tiny static shapes also use it, so
+// that they still cover the parallel code they were written for. Lowerings
+// that estimate their work (KrnlParallelCost::bodyCost): elementwise ops,
+// full reductions, LayerNorm, GridSample, Gather, Slice, Concat, Expand,
+// Scatter, Transpose, LayoutTransform and the NNPA layout ops.
+static llvm::cl::opt<bool> parallelForkCostStaticOpt(
+    "parallel-fork-cost-static",
     llvm::cl::desc(
-        "Require every parallel region entry to repay its fork cost, even\n"
-        "with a known entry count, at sites that estimate their work\n"
-        "(default=true). Set to false to compare against the placement\n"
-        "without that test."),
-    llvm::cl::location(parallelForkTestStatic), llvm::cl::init(true),
+        "Also apply --parallel-fork-cost to loop nests whose trip counts are\n"
+        "all known at compile time (it always applies under a loop with a\n"
+        "run-time trip count). true: such a nest stays sequential unless\n"
+        "parallel is estimated to be clearly faster. false: its trip counts\n"
+        "alone decide. Only for ops whose lowering estimates its work.\n"
+        "Default: true for z16, z17 and apple-m*, false for other targets."),
+    llvm::cl::callback(
+        [](const bool &on) { parallelForkCostStatic = on ? 1 : 0; }),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
 static llvm::cl::opt<bool, true> disableGemmSmallNOpt("disable-gemm-small-n",
     llvm::cl::desc(
-        "Lower Gemm with a small static N (number of output columns) and a\n"
-        "static K with the generic tiled kernel instead of the small-N kernel\n"
-        "(default=false)."),
+        "Disable the small-N Gemm kernel (Gemm with a small static N, the\n"
+        "number of output columns, and a static K); use the generic tiled\n"
+        "kernel instead (default=false)."),
     llvm::cl::location(disableGemmSmallN), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirCommonOptions));
 

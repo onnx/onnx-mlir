@@ -198,6 +198,14 @@ struct ParallelTuning {
   // steers how far levels are collapsed and which level gets the region, never
   // whether the code is correct. Must be > 0.
   int64_t expectedThreads;
+  // Whether the per-entry forkCost test also applies to a region with a
+  // static entry count, at sites that estimate their work (KrnlParallelCost::
+  // bodyCost). On a measured target, a static region that does less work per
+  // thread than forkCost is left sequential. Off on generic, which is not
+  // measured: there, static regions are placed as before the fork cost model,
+  // and only the dynamic test (a region under a dynamic loop) applies.
+  // Overridden by --parallel-fork-cost-static.
+  bool forkCostStatic;
   // Whole-buffer copies (emitMemcpy, used by ScatterND and ScatterElements):
   // the smallest copy worth a parallel region, and the chunk each parallel
   // iteration copies, in bytes. Bound by memory bandwidth rather than by work,
@@ -254,6 +262,7 @@ inline constexpr MachineTarget kMachineTargets[] = {
             .maxForkCount = 2,
             .forkCost = 5300,
             .expectedThreads = 4,
+            .forkCostStatic = true,
             // z17, 2026-11-24 (ScatterElements copy, 4 and 8 threads): with
             // 64 KB chunks a parallel copy is 1.9 to 2.1x faster than
             // sequential at 256 KB, 1.5x at 1 MB (4 threads) and 3.3x at
@@ -277,6 +286,7 @@ inline constexpr MachineTarget kMachineTargets[] = {
             .maxForkCount = 2,
             .forkCost = 5900,
             .expectedThreads = 4,
+            .forkCostStatic = true,
             .memcpyMinParallelBytes = 256 << 10,
             .memcpyChunkBytes = 64 << 10}},
     // Apple silicon Macs, selected by -march=apple-m* (what -march=native
@@ -292,6 +302,7 @@ inline constexpr MachineTarget kMachineTargets[] = {
             .maxForkCount = 2,
             .forkCost = 140000,
             .expectedThreads = 4,
+            .forkCostStatic = true,
             .memcpyMinParallelBytes = 8 << 20,
             .memcpyChunkBytes = 1 << 20}},
     // Unknown targets, and any build without -march. forkCost is the
@@ -299,7 +310,9 @@ inline constexpr MachineTarget kMachineTargets[] = {
     // instructions per cycle, a middle value between the measured targets.
     // The other per-unit values are z17's. Regions are placed as before,
     // except that none is placed under a dynamic loop for little work per
-    // entry. Must stay last: it is the fallback.
+    // entry: forkCostStatic is off until a generic (e.g. x86) target is
+    // measured. Measuring one is a new entry with its own forkCost and
+    // forkCostStatic on. Must stay last: it is the fallback.
     {.name = "generic",
         .workPerInstruction = z17WorkPerInstruction,
         .parallel = {.minParTripCountFloor = 0,
@@ -307,6 +320,7 @@ inline constexpr MachineTarget kMachineTargets[] = {
             .maxForkCount = 2,
             .forkCost = 8000,
             .expectedThreads = 4,
+            .forkCostStatic = false,
             // Measured on an 18-thread x86 CPU: a parallel copy was slower
             // at 1 MB and faster at 17 MB.
             .memcpyMinParallelBytes = 8 << 20,

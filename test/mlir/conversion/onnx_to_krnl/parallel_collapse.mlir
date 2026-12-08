@@ -1,6 +1,6 @@
-// RUN: onnx-mlir-opt --parallel-fork-test-static=false -O3 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
-// RUN: onnx-mlir-opt --parallel-fork-test-static=false -O3 --convert-onnx-to-krnl="enable-parallel enable-collapse=false" --canonicalize %s -split-input-file | FileCheck %s --check-prefix=NOCOLLAPSE
-// --parallel-fork-test-static=false: these small static shapes pin the
+// RUN: onnx-mlir-opt --parallel-fork-cost-static=false -O3 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
+// RUN: onnx-mlir-opt --parallel-fork-cost-static=false -O3 --convert-onnx-to-krnl="enable-parallel enable-collapse=false" --canonicalize %s -split-input-file | FileCheck %s --check-prefix=NOCOLLAPSE
+// --parallel-fork-cost-static=false: these small static shapes pin the
 // parallel and collapse code; by default most no longer repay a fork and stay
 // sequential.
 
