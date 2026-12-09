@@ -9,8 +9,9 @@
 // =============================================================================
 //
 // The generic ops a kernel is made of, and a count of each: the vocabulary
-// shared by the SIMD support (VectorMachineSupport: which ops vectorize, at
-// what length) and the machine model (MachineModel: what each op costs).
+// shared by the parts of the machine model (MachineModel.hpp): the vector
+// model (which ops vectorize, at what length) and the cost model (what each op
+// costs).
 //
 //===----------------------------------------------------------------------===//
 
@@ -24,12 +25,15 @@
 namespace onnx_mlir {
 
 //===----------------------------------------------------------------------===//
-// Generic ops to determine if operations are supported for lowering to vector
-// SIMD operations. An additional operation's element type will be provided to
-// further refine whether an operation can be effectively vectorized on the
-// given target hardware. This list roughly corresponds to the operations
-// supported by MathDialectBuilder, with some combining of similar operations
-// (e.g. all the compares).
+// Generic ops: the kinds of instruction a kernel is made of, coarse enough to
+// be shared across targets. Each part of the machine model answers per
+// generic op: the vector model whether it vectorizes, and at what vector
+// length for a given element type (VectorModel::getArchVL); the cost model
+// what one instruction of it costs (CostModel::getWorkPerInstruction). The
+// list roughly follows the operations of MathDialectBuilder, with similar
+// operations combined (e.g. all the compares), plus what a kernel does
+// besides computing: loads and stores (MemGop) and runtime calls (CallGop).
+// Entries past LastGop are metrics of a kernel, not operations.
 
 enum class GenericOps {
   /////////////////////////////////////
@@ -76,15 +80,19 @@ enum class GenericOps {
   // Metrics others than operations.
   /////////////////////////////////////
 
-  // Metric that provides an estimate of the maximum number of vector registers
-  // used in a kernel. If none is provided, we estimate the pressure based on
-  // the number of operations.
+  // Estimated maximum number of vector registers live at once in one copy of
+  // the kernel's SIMD body (unroll 1). Compared with the target's vector
+  // register count to limit unrolling (VectorModel::getMaxUnrollVL). If a
+  // kernel does not give it, getAvgArchVL estimates it as one register per two
+  // vector ops. Vector registers only: scalar code uses a separate register
+  // file, and would get its own metric if one were ever needed.
   EstimatedVectorRegisterPressure,
 };
 
-// Describe the mix of Generic operations in a given kernel. Each generic
-// operation is associated with a number, which indicates the number of
-// occurrence of that generic op in the given kernel.
+// The mix of generic ops in a kernel: each generic op with the number of times
+// it occurs (a metric with its value). Used for the kernel's average vector
+// length (VectorModel::getAvgArchVL) and for its work
+// (CostModel::getScalarWork, getSimdWork).
 using GenOpMix = llvm::SmallDenseMap<GenericOps, int64_t, 8>;
 
 GenOpMix computeGenOpMixUnion(const GenOpMix &mix1, const GenOpMix &mix2);

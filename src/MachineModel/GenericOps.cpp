@@ -8,7 +8,7 @@
 //
 // =============================================================================
 
-#include "src/Dialect/Mlir/GenericOps.hpp"
+#include "src/MachineModel/GenericOps.hpp"
 
 #include <algorithm>
 

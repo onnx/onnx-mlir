@@ -7,16 +7,17 @@
 #
 ################################################################################
 #
-# The parallel tuning of a target (the ParallelTuning of its kMachineTargets
-# entry, src/Dialect/Mlir/MachineModel.hpp), and a check of the decisions
-# onnx-mlir makes with it.
+# The parallel model of a target (its ParallelModel subclass, e.g.
+# Z17ParallelModel in src/MachineModel/ParallelModel.cpp), and a check of the
+# decisions onnx-mlir makes with it.
 #
 #   python3 parallel.py fork  [--threads 8]
 #   python3 parallel.py check [--threads 4] [--op LIST] [--maccel NNPA]
 #
 # fork: kernels.c at each thread count: the cost of entering a region, in work
 #   units (forkCost), and the whole-buffer copies a parallel copy speeds up
-#   (memcpyMinParallelBytes, memcpyChunkBytes).
+#   (memcpyMinParallelBytes, memcpyChunkBytes). Prints the subclass's
+#   constructor.
 #
 # check: the site patterns of models.py at S x 64 values, S = 4 to 1024 (about
 #   the fork-cost threshold), each compiled three ways by the same onnx-mlir
@@ -76,12 +77,12 @@ def memcpy_gate(k, gain=0.8):
 
 
 def kib(b):
-    """A byte count as MachineModel.hpp writes it, e.g. 256 << 10."""
+    """A byte count as ParallelModel.cpp writes it, e.g. 256 << 10."""
     return f"{b >> 20} << 20" if b % (1 << 20) == 0 else f"{b >> 10} << 10"
 
 
 def fork(args, out, cpus):
-    """Measure region entry and parallel copies; print the ParallelTuning."""
+    """Measure region entry and parallel copies; print the ParallelModel constructor."""
     exe = common.build_kernels(out)
     runs = {n: common.run_kernels(exe, n, cpus, out) for n in args.counts}
     # The unit of cost.py's prices, when given, so that forkCost and the prices
@@ -106,13 +107,13 @@ def fork(args, out, cpus):
     t = min(runs, key=lambda n: abs(n - args.expected_threads))
     ns = runs[t]["empty_region"][t]
     gate, chunk = gates.get(t, (None, None))
-    name, now = common.target(args.march, out)
+    name, _, now = common.target(args.march, out)
 
     def was(field):
         """The target's current value of a field, when onnx-mlir gives it."""
         return f" (now {now[field]})" if field in now else ""
 
-    # The whole entry, ready to paste: measured fields from this run, the
+    # The constructor, ready to paste: measured fields from this run, the
     # others at the values every measured target uses.
     entry = [
         ("minParTripCountFloor", "0", "not measured: 0 on every target" + was("minParTripCountFloor")),
@@ -124,14 +125,15 @@ def fork(args, out, cpus):
         ("memcpyMinParallelBytes", kib(gate) if gate else "64 << 20", "measured" if gate else "no size gained: keep it large"),
         ("memcpyChunkBytes", kib(chunk) if chunk else "1 << 20", "measured" if chunk else "unused"),
     ]  # fmt: skip
+    cls = f"{common.class_prefix(name)}ParallelModel"
     lines.append(
-        f"\nParallelTuning for {name or 'the target of -march=' + args.march}, at"
-        f" expectedThreads = {t} (forkCost is measured at that count):"
+        f"\nParallelModel.cpp, for {name or 'the target of -march=' + args.march}"
+        f" (forkCost is measured at expectedThreads = {t}):"
     )
-    for i, (field, value, why) in enumerate(entry):
-        start = ".parallel = {" if i == 0 else "    "
-        end = "}," if i == len(entry) - 1 else ","
-        lines.append(f"    {start + '.' + field + ' = ' + value + end:50s} // {why}")
+    lines.append(f"{cls}::{cls}() {{")
+    for field, value, why in entry:
+        lines.append(f"  {field + ' = ' + value + ';':38s} // {why}")
+    lines.append("}")
     common.write_summary(out, lines)
 
 
@@ -214,7 +216,7 @@ def main():
         "--expected-threads",
         type=int,
         default=4,
-        help="Threads the target's decisions assume (ParallelTuning::expectedThreads; default 4).",
+        help="Threads the target's decisions assume (ParallelModel::expectedThreads; default 4).",
     )
     p.add_argument(
         "--unit",

@@ -199,9 +199,11 @@ def run_model(model, input_values, run_dir, opts, n, cpu_list):
 
 
 def target(march, out):
-    """The target -march selects, and its current parallel values, from onnx-mlir."""
-    # Returns (name, {field: value}), or (None, {}) for a build without
-    # --debug-only (Release without assertions), which cannot tell.
+    """The machine model -march selects: its name, vector model and parallel values."""
+    # From the line MachineModel::create prints with --debug-only=dialect_builder,
+    # "machine model <name> for triple ...: vector <vector model>, <field> <value>,
+    # ...". Returns (name, vector model, {field: value}), or (None, None, {}) for
+    # a build without --debug-only (Release without assertions).
     import models  # Here, not at the top: models.py does not need common.py.
 
     model = os.path.join(out, "target.mlir")
@@ -210,19 +212,29 @@ def target(march, out):
     exe = os.path.join(onnx_mlir_home(), "bin", "onnx-mlir")
     cmd = [exe, f"-march={march}", "--EmitONNXIR", "--debug-only=dialect_builder"]
     r = subprocess.run(cmd + [model, "-o", model[:-5]], capture_output=True, text=True)
-    m = re.search(r"use machine model (\S+) .*?: (.*)", r.stdout + r.stderr)
+    m = re.search(r"machine model (\S+) for (.*)", r.stdout + r.stderr)
     if not m:
-        return None, {}
+        return None, None, {}
+    vector = re.search(r": vector ([^,]+),", m.group(2))
     fields = dict(re.findall(r"(\S+) (\d+|on|off)(?:,|$)", m.group(2)))
-    return m.group(1), fields
+    return m.group(1), vector.group(1) if vector else None, fields
+
+
+def class_prefix(name):
+    """The prefix of a machine model's classes (Z17 for Z17CostModel, ...)."""
+    # The targets with their own classes; a target without, e.g. one that uses
+    # GenericParallelModel today, gets a placeholder to rename.
+    return {"z17/arch15": "Z17", "z16/arch14": "Z16", "apple-m*": "AppleM"}.get(
+        name, "NewTarget"
+    )
 
 
 def describe_target(march, out):
-    """A line naming the target -march selects, for a summary."""
-    name, fields = target(march, out)
+    """A line naming the machine model -march selects, for a summary."""
+    name, vector, _ = target(march, out)
     if not name:
-        return f"target of -march={march}: unknown (needs a Debug build of onnx-mlir)"
-    return f"target of -march={march}: {name} in kMachineTargets[]"
+        return f"machine model of -march={march}: unknown (needs a Debug build)"
+    return f"machine model of -march={march}: {name}, vector model {vector}"
 
 
 def pattern_of(node):

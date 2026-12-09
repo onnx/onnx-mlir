@@ -9,7 +9,7 @@
 // =============================================================================
 //
 // The few machine-model numbers that cannot be measured through a compiled
-// model (src/Dialect/Mlir/MachineModel.hpp), linked with onnx-mlir's OpenMP
+// model (src/MachineModel/), linked with onnx-mlir's OpenMP
 // runtime (libompruntime.a), the one compiled models use. The thread count
 // and binding come from the environment (OMP_NUM_THREADS, OMP_PLACES):
 // common.py runs it once per thread count.

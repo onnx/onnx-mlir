@@ -2,12 +2,12 @@
 
 # Machine micro-benchmarks
 
-These scripts measure, on the machine they run on, the numbers of a target's entry in `kMachineTargets[]` (`src/Dialect/Mlir/MachineModel.hpp`), so that a target can be added or recalibrated, and then check the parallel decisions onnx-mlir makes with them.
+These scripts measure, on the machine they run on, the numbers of a target's machine model (`src/MachineModel/`), so that a target can be added or recalibrated, and then check the parallel decisions onnx-mlir makes with them. A target's model has three parts, each a subclass picked by `MachineModel::create` (`MachineModel.cpp`) from `-march` / `-mcpu`: a `VectorModel` (which ops vectorize, at what length), a `CostModel` (the price of each generic op) and a `ParallelModel` (what a parallel region costs). These scripts measure the last two.
 
 | Script | Measures | Goes into |
 |---|---|---|
-| `cost.py` | the work of one instruction of each generic op, in work units | the target's `workPerInstruction` function |
-| `parallel.py fork` | the cost of entering a parallel region; which whole-buffer copies a parallel copy speeds up | its `ParallelTuning`: `forkCost`, `memcpyMinParallelBytes`, `memcpyChunkBytes` |
+| `cost.py` | the work of one instruction of each generic op, in work units | the price function its `CostModel` subclass returns (`CostModel.cpp`, e.g. `z17WorkPerInstruction` for `Z17CostModel`) |
+| `parallel.py fork` | the cost of entering a parallel region; which whole-buffer copies a parallel copy speeds up | the constructor of its `ParallelModel` subclass (`ParallelModel.cpp`, e.g. `Z17ParallelModel`): `forkCost`, `memcpyMinParallelBytes`, `memcpyChunkBytes` |
 | `parallel.py check` | the time of each parallel-plan site with and without the fork-cost test, and sequentially | (a check of the above) |
 
 A work unit is one simple instruction on the target, the throughput of a 128-bit vector add, measured by every run. `forkCost` is compared with prices, so both must be in the same unit: pass the unit `cost.py` prints to `fork --unit`. The unit assumes that the target's SIMD instructions, at the width onnx-mlir uses, issue at the rate of a 128-bit one; on a target with wider SIMD (e.g. AVX2, or wider still), check that assumption when calibrating it, as very wide vectors may not.
@@ -27,32 +27,32 @@ On an idle machine, from any directory, e.g. the build directory: each run write
 ```bash
 python3 cost.py                        # a few minutes; prints the work unit
 python3 parallel.py fork --threads 1,2,4,8 --unit <ns from cost.py>
-# update kMachineTargets, rebuild onnx-mlir
+# paste the printed code into src/MachineModel/, rebuild onnx-mlir
 python3 parallel.py check [--maccel=NNPA]
 ```
 
 **cost.py** compiles one model holding 8 copies of every price pattern (one op per value over 4096 x 64 values), without `-parallel` and on the CPU only, and runs it on one core. The time of an op per value, times its vector length if onnx-mlir vectorized it (`-opt-report=Simd`; `--vector-bytes` gives the register width, 16 by default), is the work of one instruction plus its loads and store. A load or store (`MemGop`) is priced from `add`, whose op costs 1 by definition; the other cheap ops should then price at about 1. Prices are printed at one digit, as the table keeps them.
 
-**parallel.py fork** prints the empty-region time per thread count, in ns and work units, the parallel over sequential time of a copy by size and chunk, and the `ParallelTuning` fields at `--expected-threads` (default 4). The copy gate is the smallest size from which a parallel copy takes at most 80% of the sequential time at every larger size.
+**parallel.py fork** prints the empty-region time per thread count, in ns and work units, the parallel over sequential time of a copy by size and chunk, and the `ParallelModel` constructor at `--expected-threads` (default 4). The copy gate is the smallest size from which a parallel copy takes at most 80% of the sequential time at every larger size.
 
 **parallel.py check** compiles the site patterns (plus `abs` and `erf`) at S x 64 values, S = 4 to 1024, three ways from the same onnx-mlir: `on` (`--parallel=<n>`), `off` (also `--parallel-fork-cost-static=false`: a static region is placed by its trip counts only) and `seq` (no `-parallel`, on one core). It prints the time of each pattern in each build, with `*` where `on` and `off` place a region differently (`-opt-report=Parallel`). Good tuning makes `on` no slower than `off` at a `*`, and about as fast as `seq` or faster elsewhere. On z, pass `--maccel=NNPA`, as models are built; it adds the NNPA stick and unstick sites. The default thread count is `--expected-threads`; `--threads` sets others.
 
 The times come from `-profile-ir`, averaged by `make-report.py` (through `RunONNXModel.py --report`). The profile has a resolution of 1 us and adds a call before and after each node: at the smallest sizes, a node takes about as long as that call.
 
-## Filling in a target entry
+## Filling in a target's model
 
-Each script ends its summary with what goes into the code: `fork` prints a whole `.parallel = {...}` block, each field commented with where its value comes from and, with a Debug build of onnx-mlir, the target's current value; `cost.py` prints the `case` lines of a price function, equal prices grouped. Both name the target `--march` selects (Debug builds only: it comes from `--debug-only=dialect_builder`), as does `check`; make sure it is the one being calibrated.
+Each script ends its summary with code to paste, which compiles as printed: `fork` prints the constructor of the target's `ParallelModel` subclass, each field commented with where its value comes from and the target's current value; `cost.py` prints its whole price function, every `GenericOps` enumerator listed as `CostModel.cpp` requires, equal prices grouped. Both are named for the target `--march` selects (`Z17ParallelModel`, `z17WorkPerInstruction`, ...; `NewTarget...` for a target without classes of its own yet), and every summary starts with that target and its vector model. They come from the line `MachineModel::create` prints with `--debug-only=dialect_builder`, so a Release build without assertions prints neither the target nor the current values: check that the target is the one being calibrated.
 
-| Field of the `kMachineTargets[]` entry | Value |
+| Field or function | Value |
 |---|---|
-| `.workPerInstruction` | a price function: a copy of `z17WorkPerInstruction` with the cases `cost.py` prints. Ops it does not measure keep the copied values. If the measured prices are within a step of an existing function's, point to that one instead (z16 uses z17's). |
-| `.forkCost` | `fork --unit <cost.py's unit>`, at `expectedThreads`. Always in this machine's work units, even when the entry points to another target's price function. |
-| `.expectedThreads` | the thread count deployments usually run with; `--expected-threads` makes `fork` measure `forkCost` at it. |
-| `.memcpyMinParallelBytes`, `.memcpyChunkBytes` | `fork`. |
-| `.forkCostStatic` | `true` on a measured target (`false` only on `generic`, which is not). |
-| `.minParTripCountFloor`, `.minAmortWork`, `.maxForkCount` | not measured: 0, 32 and 2, as on every target. |
+| price function (`CostModel.cpp`) | the one `cost.py` prints. Ops no pattern measures get the values every table gives them (simple ops 1, across-vector reductions 4, `CeilDivGop` and `FloorDivGop` at `RemGop`'s price), and a scalar `MemGop` is not measured: check those against the function it replaces. If the measured prices are within a step of an existing function's, use that one instead (z16 uses z17's, `Z17CostModel`). |
+| `forkCost` | `fork --unit <cost.py's unit>`, at `expectedThreads`. Always in this machine's work units, even when the target uses another target's prices. |
+| `expectedThreads` | the thread count deployments usually run with; `--expected-threads` makes `fork` measure `forkCost` at it. |
+| `memcpyMinParallelBytes`, `memcpyChunkBytes` | `fork`. |
+| `forkCostStatic` | `true` on a measured target (`false` only in `GenericParallelModel`, which is not measured). |
+| `minParTripCountFloor`, `minAmortWork`, `maxForkCount` | not measured: 0, 32 and 2, as on every target. |
 
-A new target is three edits in `src/Dialect/Mlir/`: an entry in `kMachineTargets[]` (`MachineModel.hpp`); a line in `getMachineTargetIndex` (`MachineModel.cpp`) mapping its `-march` / `-mcpu` to the entry's name, which is how the entry is found; and its price function, if it has its own. Then rebuild onnx-mlir and run `parallel.py check`.
+A new target, in `src/MachineModel/`: a `ParallelModel` subclass with the printed constructor (`ParallelModel.hpp` and `.cpp`); if it has prices of its own, a `CostModel` subclass whose `getWorkPerInstruction` returns the printed function, which also goes into the `isWorkUnit` `static_assert` of `CostModel.cpp`; a `VectorModel` subclass if no existing one fits; and a branch in `MachineModel::create` that picks these parts for its `-march` / `-mcpu`. Then rebuild onnx-mlir and run `parallel.py check`. Targets that `create` knows but that have no measured parts of their own (e.g. `x86-avx2`, `x86-sse4.2`, `arm64`, z14 and z15) use `GenericParallelModel` and `DefaultCostModel`: measuring one is this procedure, with new classes.
 
 Reading `check`, and what to change:
 
