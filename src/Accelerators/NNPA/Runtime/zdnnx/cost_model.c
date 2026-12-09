@@ -33,10 +33,10 @@
 // Measured on z17 with one zAIU per chip, by BenchZdnnxScaling -k on the
 // matmuls of the models that om-benchmark runs, which the benchmark lists. The
 // modeled times are within about 15% of the measured times of the fp16 and
-// quantized tiles, and 10% of the copies. The region time differs between ops,
-// 2.8 to 3.5 us for fp16 tiles on 2 to 8 threads and 3.5 to 5.1 us for
-// quantized ones on 4 to 8 threads, so the region terms, which are fitted on
-// both, are up to 30% off.
+// quantized tiles, and 20% of the copies, which are underestimated on tiles of
+// 32 rows. The region time differs between ops, 2.8 to 3.5 us for fp16 tiles
+// on 2 to 8 threads and 3.5 to 5.1 us for quantized ones on 4 to 8 threads, so
+// the region terms, which are fitted on both, are up to 30% off.
 //
 // To measure them on another machine, or on z17 again after an update of zDNN
 // or of the firmware, build the benchmark in the onnx-mlir build directory of
@@ -65,8 +65,8 @@ static zdnnx_cost_params cost_params = {
     .qmm_mac_us = 0.286e-6,
     .qmm_b_elem_us = 5.81e-6,
     .qmm_a_elem_us = 1.41e-6,
-    .copy_a_kb_us = 0.0498,
-    .copy_y_kb_us = 0.0274,
+    .copy_a_kb_us = 0.0497,
+    .copy_y_kb_us = 0.0289,
     .region_us = 1.94,
     .region_thread_us = 0.211,
 };

@@ -12,8 +12,9 @@
 // ibm-granite/granite-embedding-97m-multilingual-r2 (batch 1, seq 512), once
 // per zAIU thread count, and checks that every thread count gives the same
 // output as the first one. With -k, instead measures the parameters of the
-// zdnnx cost model (cost_model.h) on this machine and prints them in the form
-// that the environment variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
+// zdnnx cost model (cost_model.h) on this machine, on the matmuls of the models
+// that om-benchmark runs, and prints them in the form that the environment
+// variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
 //
 // Usage: BenchZdnnxScaling [-t 1,8] [-n iters] [-w warmup] [-f name-filter]
 //                          [-m M,K,N[,B]] [-q M,K,N[,B]] [-o ops]
@@ -591,9 +592,11 @@ typedef struct {
   uint32_t kn[8][2];
 } ShapeGroup;
 
-// Measure the samples of kind for the shapes (m, K, n) of the groups, each
-// once: tiles A[m,K] x B[K,n] on one zAIU, or the copies of T tiles of m rows
-// of A[T * m, K] x B[K,n] on T threads.
+// Measure the samples of kind for the matmuls A[M,K] x B[K,n] of the groups,
+// each sample once: the matmul on one zAIU, or the copies of its T tiles along
+// M on T threads, with M / T rows each, rounded up to 32. Copies skip the
+// matmuls with fewer than 32 rows per tile, or with K and n of one stick (64
+// elements), which have no copy.
 static int measure_shapes(FitKind kind, const ShapeGroup *g, int num_groups,
     int T, int iters, int warmup, double *times, Sample *s) {
   int num = 0;
@@ -601,6 +604,11 @@ static int measure_shapes(FitKind kind, const ShapeGroup *g, int num_groups,
     for (int a = 0; a < LEN(g[i].m) && g[i].m[a]; ++a)
       for (int b = 0; b < LEN(g[i].kn) && g[i].kn[b][0]; ++b) {
         uint32_t m = g[i].m[a], K = g[i].kn[b][0], n = g[i].kn[b][1];
+        if (kind == FIT_COPY) {
+          if (m < 32 * (uint32_t)T || (K <= 64 && n <= 64))
+            continue;
+          m = (m + 32 * T - 1) / (32 * T) * 32;
+        }
         int j = 0;
         while (j < num && (s[j].m != m || s[j].K != K || s[j].n != n))
           ++j;
@@ -688,7 +696,12 @@ static int measure_regions(
 // The tiles are the matmuls of the models that om-benchmark runs on z17, at
 // all its sequence lengths and batch sizes, as their profiles show them: the
 // sizes of the stickified tensors, so m is rounded up to 32 rows, K to 32 or 64
-// and n to 64 columns, e.g. a matmul of one row has m = 32.
+// and n to 64 columns, e.g. a matmul of one row has m = 32. The copies are
+// those of the fp16 matmuls split along M into T tiles, and the regions those
+// of the matmuls of measure_regions. To cover a new model, add its matmuls to
+// the groups. Each sample is the median of iters runs after
+// warmup runs; the defaults of cost_model.c were measured with -t 8 -n 500
+// -w 20, as with fewer runs the fixed costs vary more between runs.
 static void calibrate_cost_model(int T, int iters, int warmup) {
   static const ShapeGroup mm_groups[] = {
       // EuroBERT/EuroBERT-210m (seq 32 to 2048), google-bert/bert-base-uncased,
@@ -722,8 +735,6 @@ static void calibrate_cost_model(int T, int iters, int warmup) {
       {{32, 512, 1024, 2048}, {{1024, 256}, {1024, 1024}, {1024, 2048}}},
       {{32}, {{1024, 100352}}},
   };
-  static const ShapeGroup copy_groups[] = {
-      {{64, 256}, {{384, 384}, {384, 1536}, {1536, 384}, {1536, 1536}}}};
   static const Param mm_params[] = {PARAM(mm_call_us), PARAM(mm_mac_us),
       PARAM(mm_a_elem_us), PARAM(mm_b_elem_us), PARAM(mm_y_elem_us)};
   static const Param qmm_params[] = {PARAM(qmm_call_us), PARAM(qmm_mac_us),
@@ -745,8 +756,8 @@ static void calibrate_cost_model(int T, int iters, int warmup) {
       FIT_QMATMUL, qmm_groups, LEN(qmm_groups), T, iters, warmup, times, s);
   fit_cost_params(FIT_QMATMUL, qmm_params, LEN(qmm_params), s, n, &fitted);
   printf("\ncopies of the A and Y tiles when M is split\n");
-  n = (T > 1) ? measure_shapes(FIT_COPY, copy_groups, LEN(copy_groups), T,
-                    iters, warmup, times, s)
+  n = (T > 1) ? measure_shapes(FIT_COPY, mm_groups, LEN(mm_groups), T, iters,
+                    warmup, times, s)
               : 0;
   fit_cost_params(FIT_COPY, copy_params, LEN(copy_params), s, n, &fitted);
   printf("\nparallel regions without the work of the tiles\n");
