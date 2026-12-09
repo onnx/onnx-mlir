@@ -50,34 +50,21 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     return dataRank + indicesRank - 1 - updatesRank;
   }
 
-  // When `data` is Expand(scalar constant), e.g. a zero tensor shared by many
-  // scatters, return that scalar as a value of the element type; null
-  // otherwise. Looks at the original ONNX operand, not the converted one.
+  // When `data` is a splat constant, or Expand of one (e.g. a zero tensor
+  // shared by many scatters), return its scalar as a value of the element
+  // type; null otherwise (the caller then copies `data`). With static shapes,
+  // constant propagation has usually turned Expand(scalar) into a splat
+  // constant already. Looks at the original ONNX operand, not the converted
+  // one.
   static Value getFillValue(
-      ONNXScatterNDOp scatterNDOp, Type elementType, MathBuilder &createMath) {
-    if (!mlir::isa<FloatType, IntegerType>(elementType))
+      Value data, Type elementType, MathBuilder &createMath) {
+    if (auto expandOp = data.getDefiningOp<ONNXExpandOp>())
+      data = expandOp.getInput(); // Expand of a splat is a splat.
+    ElementsAttr attr = getElementAttributeFromONNXValue(data);
+    if (!attr || !attr.isSplat() || attr.getElementType() != elementType)
       return nullptr;
-    // A splat constant: with static shapes, constant propagation turns
-    // Expand(scalar constant) into one before lowering.
-    if (auto dataConstOp =
-            scatterNDOp.getData().getDefiningOp<ONNXConstantOp>()) {
-      auto dense = mlir::dyn_cast_or_null<DenseElementsAttr>(
-          dataConstOp.getValue().value_or(nullptr));
-      if (!dense || !dense.isSplat())
-        return nullptr;
-      if (mlir::isa<FloatType>(elementType))
-        return createMath.constant(
-            elementType, dense.getSplatValue<APFloat>().convertToDouble());
-      return createMath.constant(elementType,
-          static_cast<double>(dense.getSplatValue<APInt>().getSExtValue()));
-    }
-    auto expandOp = scatterNDOp.getData().getDefiningOp<ONNXExpandOp>();
-    if (!expandOp || !isScalarConstantTensor(expandOp.getInput()))
-      return nullptr;
-    auto constOp = expandOp.getInput().getDefiningOp<ONNXConstantOp>();
-    if (!constOp || !mlir::isa<FloatType, IntegerType>(elementType))
-      return nullptr;
-    return createMath.constant(elementType, getScalarValue<double>(constOp));
+    return createMath.constant(
+        mlir::cast<TypedAttr>(attr.getSplatValue<Attribute>()));
   }
 
   // Row form of the scatter: for each of the indices.shape[:-1] updates, load
@@ -258,8 +245,8 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
       // When `data` is a broadcast scalar, fill the output with it instead
       // of copying the shared buffer. The fill only writes; the shared buffer,
       // if no one else reads it, is then removed as write-only after lowering.
-      Value fillVal = getFillValue(
-          scatterNDOp, outputMemRefType.getElementType(), create.math);
+      Value fillVal = getFillValue(scatterNDOp.getData(),
+          outputMemRefType.getElementType(), create.math);
       if (fillVal)
         create.krnl.memset(output, fillVal);
       else
