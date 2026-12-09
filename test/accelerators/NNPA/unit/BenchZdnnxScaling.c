@@ -412,10 +412,10 @@ static void free_case(Case *c) {
 
 // Calibration of the zdnnx cost model (-k). Consider a matmul
 // Y[M,N] = A[M,K] x B[K,N] + C[N], split into tiles that each compute
-// Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU. A sample is a measured time in
-// us: of a tile (m, K, n) on one zAIU, of the copies of the A and Y tiles of m
-// rows when M is split, or of the parallel region of a matmul op split into p
-// tiles, i.e. the time of the op beyond the time of one tile.
+// Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU. Each sample is a measured time
+// in us for one of three costs: a tile (m, K, n) on one zAIU; the copies of the
+// A and Y tiles, each with m rows, when M is split; or the parallel-region
+// overhead when an op is split into p tiles (op time minus one tile time).
 typedef struct {
   char shape[48];
   uint32_t m, K, n, p;
@@ -585,8 +585,8 @@ static double time_tile_copies(
   return times[iters / 2];
 }
 
-// The matmuls A[m,K] x B[K,n] for all m and all (K, n) of the lists, ended by
-// 0.
+// The matmuls A[m,K] x B[K,n] are formed from every m and (K, n) pair in the
+// lists below. Each list ends with a zero sentinel.
 typedef struct {
   uint32_t m[9];
   uint32_t kn[8][2];
@@ -693,15 +693,14 @@ static int measure_regions(
 // one region cost for both matmul ops, so it is fitted on the regions of both.
 // With T = 1, the copy and region parameters keep their current values.
 //
-// The tiles are the matmuls of the models that om-benchmark runs on z17, at
-// all its sequence lengths and batch sizes, as their profiles show them: the
-// sizes of the stickified tensors, so m is rounded up to 32 rows, K to 32 or 64
-// and n to 64 columns, e.g. a matmul of one row has m = 32. The copies are
-// those of the fp16 matmuls split along M into T tiles, and the regions those
-// of the matmuls of measure_regions. To cover a new model, add its matmuls to
-// the groups. Each sample is the median of iters runs after
-// warmup runs; the defaults of cost_model.c were measured with -t 8 -n 500
-// -w 20, as with fewer runs the fixed costs vary more between runs.
+// Tile shapes come from the stickified tensor sizes in z17 profiles of the
+// models run by om-benchmark, across their sequence lengths and batch sizes:
+// m is rounded up to 32 rows, K to 32 or 64 elements, and n to 64 columns, so a
+// one-row matmul has m = 32. Copy samples use fp16 matmuls split along M into T
+// tiles; region samples use the matmuls in measure_regions. Add matmuls from new
+// models to the groups below to include them in calibration. Each sample is the
+// median of iters runs after warmup runs. The cost_model.c defaults were
+// measured with -t 8 -n 500 -w 20; fewer runs make the fixed costs vary more.
 static void calibrate_cost_model(int T, int iters, int warmup) {
   static const ShapeGroup mm_groups[] = {
       // EuroBERT/EuroBERT-210m (seq 32 to 2048), google-bert/bert-base-uncased,

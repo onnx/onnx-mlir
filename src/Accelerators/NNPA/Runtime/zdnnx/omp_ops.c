@@ -4,7 +4,7 @@
 
 //===-------------------------- omp_ops.c ---------------------------------===//
 //
-// Copyright 2025 The IBM Research Authors.
+// Copyright 2025-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -542,8 +542,8 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
   zdnnx_get_transformed_shape(input, input_shape);
   bool isBigTensor = is_big_eltwise_tensor(input, input_shape);
 
-  // Reshape the input tensor by collapsing dimensions into E4, so that we
-  // have enough parallel works and reuse is always possible.
+  // Collapse the input dimensions into E4 to expose enough parallel work while
+  // preserving reuse.
   zdnn_ztensor input_view, output_view;
   // Independent descriptor storage for each view (f036: deep-copy, no alias).
   zdnn_tensor_desc input_view_pre_desc, input_view_tfrmd_desc;
@@ -630,8 +630,8 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
   zdnnx_get_transformed_shape(input_a, input_shape);
   bool isBigTensor = is_big_eltwise_tensor(input_a, input_shape);
 
-  // Reshape the input tensor by collapsing dimensions into E4, so that we
-  // have enough parallel works and reuse is always possible.
+  // Collapse the input dimensions into E4 to expose enough parallel work while
+  // preserving reuse.
   zdnn_ztensor input_a_view, input_b_view, output_view;
   // Independent descriptor storage for each view (f036: deep-copy, no alias).
   zdnn_tensor_desc input_a_view_pre_desc, input_a_view_tfrmd_desc;
