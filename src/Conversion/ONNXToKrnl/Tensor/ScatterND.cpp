@@ -13,9 +13,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Dialect/ONNX/ONNXOps/ShapeHelper.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 using namespace mlir;
 
@@ -87,7 +87,7 @@ struct ONNXScatterNDOpLowering : public OpConversionPattern<ONNXScatterNDOp> {
     if (!enableSIMD || k >= dataRank)
       return failure();
     Type elementType = outputMemRefType.getElementType();
-    int64_t VL = VectorMachineSupport::getArchVectorLength(elementType);
+    int64_t VL = MachineModel::simd().getArchVL(elementType);
     if (VL <= 1)
       return failure();
     int64_t S = 1;
