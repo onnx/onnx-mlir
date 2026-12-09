@@ -28,7 +28,7 @@
 
 // Please do not add dependences on ONNX or KRNL dialects.
 #include "src/Dialect/Mlir/IndexExpr.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #include <functional>
 

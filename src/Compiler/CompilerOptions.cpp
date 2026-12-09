@@ -14,6 +14,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/TargetParser/AArch64TargetParser.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/X86TargetParser.h"
 
@@ -26,7 +27,6 @@
 #include "onnx-mlir/Compiler/OMCompilerTypes.h"
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Compiler/JsonConfigObject.hpp"
-#include "src/Dialect/Mlir/MachineModel.hpp"
 
 #define DEBUG_TYPE "compiler_options"
 
@@ -746,28 +746,24 @@ static llvm::cl::opt<bool, true> onnxOpTransformReportOpt(
 // --parallel=0 disables it, as when the option is absent. A string option
 // parsed in the callback, because llvm::cl::parser<long> is final on Linux.
 //
-// The help text lists each target's default thread count from the tuning
-// table of MachineModel.hpp (header only: that library links this
-// one), so it follows it when a target is added or retuned. Built before the
-// option, in this translation unit, so it outlives it.
-static std::string buildParallelOptHelp() {
-  std::string defaults;
-  for (const MachineTarget &target : kMachineTargets) {
-    if (!defaults.empty())
-      defaults += ", ";
-    defaults += std::string(target.name) + ": " +
-                std::to_string(target.parallel.expectedThreads);
-  }
+// The help text names the target's default thread count, which comes from the
+// machine model. That model lives in a library that links this one, so the
+// driver supplies the default, for the target given on its command line,
+// before the options are parsed (setParallelOptHelpDefault). Without it, the
+// help says how to get it.
+static std::string buildParallelOptHelp(const std::string &targetDefault) {
   return "Enable parallelization (default: off).\n"
          "--parallel or --parallel=true enables it; --parallel=<N> (N >= 2)\n"
          "also has the compile-time parallel decisions assume N threads\n"
          "instead of the target's default (" +
-         defaults +
+         targetDefault +
          ";\nthe target comes from -march, not the host). The run-time thread\n"
          "count is still set by OMP_NUM_THREADS. --parallel=false or\n"
          "--parallel=0 disables it.";
 }
-static const std::string parallelOptHelp = buildParallelOptHelp();
+// Outlives the option, which keeps a reference to it.
+static std::string parallelOptHelp =
+    buildParallelOptHelp("use -march=<target> --help to see it");
 static llvm::cl::opt<std::string> enableParallelOpt("parallel",
     llvm::cl::desc(parallelOptHelp), llvm::cl::value_desc("N"),
     llvm::cl::ValueOptional, llvm::cl::callback([](const std::string &arg) {
@@ -793,6 +789,13 @@ static llvm::cl::opt<std::string> enableParallelOpt("parallel",
     }),
     llvm::cl::cat(OnnxMlirOptions));
 
+void setParallelOptHelpDefault(
+    const std::string &targetName, int64_t expectedThreads) {
+  parallelOptHelp = buildParallelOptHelp(
+      targetName + ": " + std::to_string(expectedThreads) + " threads");
+  enableParallelOpt.setDescription(parallelOptHelp);
+}
+
 static llvm::cl::opt<bool, true> disableCollapseOpt("disable-collapse",
     llvm::cl::desc(
         "Disable collapsing several loop levels into one parallel region\n"
@@ -812,7 +815,7 @@ static llvm::cl::opt<bool, true> disableOMPNowaitOpt("disable-omp-nowait",
     llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
 
 // Overrides for the target-derived parallel cost model constants; see
-// src/Dialect/Mlir/MachineModel.hpp for what each one means. A
+// src/MachineModel/ParallelModel.hpp for what each one means. A
 // negative value, the default, means "use the target's own value". These are
 // common to both drivers on purpose: the lit tests that pin down a collapse
 // decision run under onnx-mlir-opt, which sees only the common and opt
@@ -1213,6 +1216,24 @@ std::string customEnvFlags;
 // =============================================================================
 // Methods for setting and getting compiler variables.
 
+std::string scanOptionValue(
+    int argc, const char *const *argv, llvm::StringRef name) {
+  std::string value;
+  for (int i = 1; i < argc; ++i) {
+    llvm::StringRef arg(argv[i]);
+    if (!arg.consume_front("-"))
+      continue;
+    arg.consume_front("-");
+    if (!arg.consume_front(name))
+      continue;
+    if (arg.consume_front("="))
+      value = arg.str();
+    else if (arg.empty() && i + 1 < argc)
+      value = argv[++i];
+  }
+  return value;
+}
+
 // The customEnvFlags must be scanned before the normal options.
 bool parseCustomEnvFlagsCommandLineOption(
     int argc, const char *const *argv, llvm::raw_ostream *errs) {
@@ -1343,9 +1364,9 @@ std::string getTargetArchOption(bool forLLVMToolchain) {
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1)
       return "--march=systemz";
-    // On mac, llc --version seem to want aarch64 or arm64.
-    if (march == "apple-m1" || march == "apple-m2" || march == "apple-m3" ||
-        march == "apple-m4")
+    // On Apple silicon, llc wants aarch64 or arm64, for every apple-m* name
+    // (including ones newer than this LLVM knows, e.g. from --march=native).
+    if (isAppleSiliconArch(march))
       return "--march=arm64";
     // On x86, llc wants x86-64; the specific CPU is given with --mcpu.
     if (isX86Arch(march))
@@ -1363,9 +1384,16 @@ void setTargetCPU(const std::string &cpu) {
 
 void clearTargetCPU() { mcpu.clear(); }
 
-// As the LLVM tooling for Z may not support the latest, cap it by this
-// --mcpu=arch{MAX_LLVM_Z_ARCH_LEVEL} value.
-#define MAX_LLVM_Z_ARCH_LEVEL 14
+// The highest IBM Z level the LLVM onnx-mlir builds against
+// (utils/clone-mlir.sh) knows: arch15 (z17). A newer --march is given to the
+// LLVM tools as this level. Raise it when an LLVM upgrade adds a newer one.
+#define MAX_LLVM_Z_ARCH_LEVEL 15
+// TODO: z17 code generation (arch15) is used only with --test-compiler-opt;
+// otherwise z17 is compiled as arch14 (z16). Measured slower than arch14 on
+// z17 (granite-embedding-97m-r2, 2026-12-08: CPU +4%, from
+// unstick-split-heads +13%, Where +26%, mul-add-stick +9%). Revisit with a
+// newer LLVM.
+#define DEFAULT_MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
   // With cpu only, return the mcpu value; without it, prepend with "--mcpu=".
@@ -1378,12 +1406,20 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
     // Handle special case for Z.
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1) {
-      // Cap at max supported LLVM level.
-      zArchNum = std::min(zArchNum, (int64_t)MAX_LLVM_Z_ARCH_LEVEL);
+      // Cap at the max supported LLVM level.
+      int64_t maxLevel = debugTestCompilerOpt ? MAX_LLVM_Z_ARCH_LEVEL
+                                              : DEFAULT_MAX_LLVM_Z_ARCH_LEVEL;
+      zArchNum = std::min(zArchNum, maxLevel);
       return str.append("arch" + std::to_string(zArchNum));
     }
     // Pass the x86 CPU given by --march (e.g. "znver3"), unless --mcpu is set.
     if (mcpu.empty() && march != "x86-64" && isX86Arch(march))
+      return str + march;
+    // Pass the Apple silicon CPU given by --march (e.g. "apple-m4"), unless
+    // --mcpu is set, if this LLVM knows it: llc replaces an unknown CPU by a
+    // generic one, which gives worse code than its default for the triple.
+    if (mcpu.empty() && isAppleSiliconArch(march) &&
+        llvm::AArch64::parseCpu(march))
       return str + march;
   }
   return (mcpu != "") ? str + mcpu : "";

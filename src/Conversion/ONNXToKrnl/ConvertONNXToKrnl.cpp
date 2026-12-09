@@ -22,7 +22,7 @@
 #include "src/Builder/ModelInputShaper.hpp"
 #include "src/Compiler/OptionUtils.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 using namespace mlir;
 
@@ -599,7 +599,7 @@ void configureOnnxToKrnlLoweringPass(bool reportOnParallel,
   if (reportOnSimd) {
     if (!simdIsEnabled) {
       OnnxToKrnlLoweringConfiguration::defaultSimdComment = "simd is disabled";
-    } else if (!VectorMachineSupport::hasSimd()) {
+    } else if (!MachineModel::simd().isSupported()) {
       OnnxToKrnlLoweringConfiguration::defaultSimdComment =
           "cpu with unspecified simd ISA";
     }

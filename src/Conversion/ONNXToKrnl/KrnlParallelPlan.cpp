@@ -84,7 +84,7 @@
 
 #include "src/Conversion/ONNXToKrnl/KrnlParallelPlan.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
-#include "src/Dialect/Mlir/MachineModel.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #include "mlir/IR/TypeUtilities.h"
 #include "llvm/ADT/STLExtras.h"
@@ -151,37 +151,17 @@ static int64_t indexRecoveryWork(IndexExpr tripCount) {
 }
 
 //===----------------------------------------------------------------------===//
-// Pricing a body's work (KrnlParallelPlan.hpp, MachineModel.hpp).
-
-// Add `instructions` of `gop`, at the target's price per instruction.
-static void addInstructions(TripCountProduct &work, GenericOps gop,
-    int64_t instructions, bool isVector = false) {
-  int64_t price = MachineModel::getWorkPerInstruction(gop, isVector);
-  work.literalProduct = saturatingAdd(work.literalProduct,
-      saturatingMul(std::max<int64_t>(0, instructions), price));
-}
+// Pricing a body's work (KrnlParallelPlan.hpp, CostModel.hpp).
 
 WorkMix &WorkMix::addScalar(const GenOpMix &mix, int64_t count) {
-  for (auto [gop, num] : mix)
-    if (gop < GenericOps::LastGop) // Skip metrics: not ops.
-      addInstructions(*this, gop, saturatingMul(num, count));
+  literalProduct = saturatingAdd(
+      literalProduct, MachineModel::cost().getScalarWork(mix, count));
   return *this;
 }
 
 WorkMix &WorkMix::addSimd(const GenOpMix &mix, Type type, int64_t len) {
-  type =
-      getElementTypeOrSelf(type); // A memref, tensor or vector: its elements.
-  len = std::max<int64_t>(0, len);
-  for (auto [gop, num] : mix) {
-    if (gop >= GenericOps::LastGop)
-      continue; // A metric, not an op.
-    int64_t vl = type.isIntOrFloat()
-                     ? VectorMachineSupport::getArchVectorLength(gop, type)
-                     : 1;
-    int64_t instructions = vl > 1 ? llvm::divideCeil(len, vl) : len;
-    addInstructions(
-        *this, gop, saturatingMul(num, instructions), /*isVector=*/vl > 1);
-  }
+  literalProduct = saturatingAdd(literalProduct,
+      MachineModel::cost().getSimdWork(mix, type, len, MachineModel::simd()));
   return *this;
 }
 
@@ -223,7 +203,7 @@ struct ParallelNestDesc {
         collapseLastExclusiveDim(
             std::min<int64_t>(collapseLastExclusiveDim, lbs.size())),
         exclusiveDims(exclusiveDims), cost(cost),
-        tune(MachineModel::getParallelTuning()) {
+        tune(MachineModel::parallel()) {
     assert(lbs.size() == ubs.size() && "expected identical ranks for lb/ub");
   }
 
@@ -232,7 +212,7 @@ struct ParallelNestDesc {
   int64_t parFirstInclusiveDim, parLastExclusiveDim, collapseLastExclusiveDim;
   ArrayRef<int64_t> exclusiveDims;
   KrnlParallelCost cost;
-  const ParallelTuning &tune;
+  const ParallelModel &tune;
 
   // The glossary of the algorithm: target and T (forkCost is tune.forkCost).
   int64_t target() const {
@@ -371,7 +351,7 @@ static bool meetsPerEntryForkRule(
     const ParallelNestDesc &desc, int64_t first, int64_t end) {
   if (desc.isUnderDynamicLoop(first))
     return repaysForkCost(desc, first, end);
-  // Per target (ParallelTuning::forkCostStatic, off on generic until it is
+  // Per target (ParallelModel::forkCostStatic, off on generic until it is
   // measured), overridden by --parallel-fork-cost-static.
   if (!desc.tune.forkCostStatic)
     return true;

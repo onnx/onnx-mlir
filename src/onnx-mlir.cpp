@@ -18,6 +18,7 @@
 #include "mlir/IR/Threading.h"
 #include "mlir/Support/Timing.h"
 #include "src/Compiler/CompilerOptions.hpp"
+#include "src/Compiler/CompilerPasses.hpp"
 #include "src/Compiler/CompilerUtils.hpp"
 #include "src/Version/Version.hpp"
 #include "llvm/Support/Debug.h"
@@ -53,6 +54,9 @@ int main(int argc, char *argv[]) {
   // CLI options will overwrite the ones in the config file.
   for (int i = 1; i < argc; ++i)
     allArgs.emplace_back(argv[i]);
+
+  // Target-specific defaults in --help, before the options are parsed.
+  setTargetDependentHelp(allArgs.size(), allArgs.data());
 
   if (!parseCustomEnvFlagsCommandLineOption(
           allArgs.size(), allArgs.data(), &llvm::errs()) ||
