@@ -1,4 +1,6 @@
-// RUN: onnx-mlir-opt -O3 --march=z16 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
+// RUN: onnx-mlir-opt --parallel-fork-cost-static=false -O3 --march=z16 --convert-onnx-to-krnl=enable-parallel --canonicalize %s -split-input-file | FileCheck %s
+// --parallel-fork-cost-static=false: these small static shapes pin the
+// parallel code; by default they no longer repay a fork and stay sequential.
 
 // Parallel coverage for TensorScatter, whose selection window is [0, 2) like
 // most sites: the batch dim (0) and the dim right after it.

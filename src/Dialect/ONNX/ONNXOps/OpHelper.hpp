@@ -119,6 +119,9 @@ bool isScalarConstantTensor(mlir::Value v);
 bool hasShapeAndRank(mlir::Value val);
 bool hasShapeAndRank(mlir::Operation *op);
 
+/// Test if 'value' is a tensor with a static shape and no elements.
+bool isEmptyTensor(mlir::Value value);
+
 /// Test if a value has only one use except ONNXDimOp.
 bool hasOneUseExceptDimOp(mlir::Value val);
 
