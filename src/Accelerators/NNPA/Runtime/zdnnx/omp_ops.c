@@ -68,10 +68,16 @@ void zdnnx_set_num_zaiu_threads(uint32_t num_threads) {
 // own chip wrote.
 #define ZDNNX_ELTWISE_MIN_SPLIT_BYTES (64 * 1024)
 
-// A tensor with fewer than 16 rows (E2) leaves most of each 32-row page empty,
-// and runs faster on one zAIU up to about 80 KB, even with its data on other
-// chips: at 8T, a [1,1,1024] add takes 2.3 us unsplit and 3.3 us split, a
-// [1,32,1024] add (same size, full pages) 4.3 and 3.4 us.
+// Whether an elementwise op on tensor t, whose transformed shape is `shape`
+// ([E4, E3, E2, E1]), is large enough to split over the zAIUs (the AI
+// accelerators, one per chip). A zAIU processes 4 KB stick pages, each holding
+// 32 rows along E2 of 64 elements along E1, so a tensor with fewer than 16 rows
+// along E2 leaves most of each page empty. Such a tensor runs faster on one
+// zAIU up to about 80 KB, even when its data was written by other chips, so it
+// is split only from 1.5 times ZDNNX_ELTWISE_MIN_SPLIT_BYTES. On z17 with 8
+// threads, one per zAIU, an add on [1,1,1024] takes 2.3 us on one zAIU and 3.3
+// us split, while an add on [1,32,1024] (the same 64 KB, with full pages)
+// takes 4.3 and 3.4 us.
 static bool is_big_eltwise_tensor(
     const zdnn_ztensor *t, const uint32_t *shape) {
   uint64_t min_bytes = ZDNNX_ELTWISE_MIN_SPLIT_BYTES;
@@ -187,9 +193,14 @@ static inline zdnn_status compute_tile_sizes_for_matmul(
   return ZDNN_OK;
 }
 
-// When M is split, the CPU copies the A tile (if K is more than one stick) and
-// the Y tile (if n is), at about 0.05 and 0.03 us/KB once the data is on other
-// chips. m is in whole pages.
+// Consider a matmul Y[M,N] = A[M,K] x B[K,N] + C[N], split into tiles that each
+// compute Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU. Return the time in us
+// that the CPU spends copying the A tile into a buffer and the Y tile back,
+// which happens only when M is split (split_m): A[m,K] is copied if K spans
+// more than one stick (64 elements), at about 0.05 us/KB, and Y[m,n] if n
+// does, at about 0.03 us/KB, when the data was written by other chips.
+// Otherwise a tile is a view of the full tensor. m is a multiple of 32, i.e.
+// whole stick pages of 32 rows.
 static double get_matmul_copy_cost(
     uint32_t m, uint32_t K, uint32_t n, bool split_m) {
   double t = 0;
@@ -203,19 +214,26 @@ static double get_matmul_copy_cost(
   return t;
 }
 
-// Time in us of one tile [m,K]x[K,n] on one z17 zAIU: a fit over 14 shapes
-// (fixed cost, MACs, A reads), within 10% for most of them.
+// Time in us of a matmul tile Y[m,n] = A[m,K] x B[K,n] + C[n] on one z17 zAIU,
+// plus the copy time of get_matmul_copy_cost when M is split (split_m). A
+// linear fit on measurements of 14 shapes, with terms for a fixed cost, the
+// multiply-adds (m * K * n) and the reads of A (m * K); within 10% for most
+// shapes.
 static double get_matmul_tile_cost(
     uint32_t m, uint32_t K, uint32_t n, bool split_m) {
-  // The zAIU works on whole pages of 32 rows.
+  // The zAIU processes A and Y in whole stick pages of 32 rows, so m = 1 costs
+  // as much as m = 32.
   m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
   double t = 3.2 + 0.483e-6 * m * K * n + 0.0287e-3 * m * K;
   return t + get_matmul_copy_cost(m, K, n, split_m);
 }
 
-// Same for a quantized matmul with int8 B: a fit over 20 shapes with K = 1024
-// and 2048 (fixed cost, MACs, B reads, A reads), within 7% for most of them.
-// The zAIU computes 128 int8 columns at a time and reads B in sticks of 64.
+// Time in us of a quantized matmul tile Y[m,n] = A[m,K] x B[K,n] + C[n], with B
+// in int8, on one z17 zAIU, plus the copy time of get_matmul_copy_cost when M
+// is split (split_m). A linear fit on measurements of 20 shapes with K = 1024
+// and 2048, with terms for a fixed cost, the multiply-adds, the reads of B and
+// the reads of A; within 7% for most shapes. The zAIU computes 128 int8 columns
+// of B at a time (n128) and reads B in sticks of 64 columns (n64).
 static double get_quantized_matmul_tile_cost(
     uint32_t m, uint32_t K, uint32_t n, bool split_m) {
   m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
@@ -229,18 +247,21 @@ static double get_quantized_matmul_tile_cost(
 typedef double (*matmul_tile_cost_fn)(
     uint32_t m, uint32_t K, uint32_t n, bool split_m);
 
-// Running a parallel region on p bound threads: 2.4 us on 2, 3.4 on 4 and 5.2
-// on 8, measured with quantized matmul tiles of known cost.
+// Time in us to start and join an OpenMP parallel region on p threads, each
+// bound to its own zAIU, without the work: 2.4 us on 2 threads, 3.4 on 4 and
+// 5.2 on 8, measured with quantized matmul tiles of known cost.
 static double get_region_cost(uint32_t p) { return 1.6 + 0.45 * p; }
 
-// Choose the M and N tile sizes (0 for no split) for BT batches of
-// [M,K]x[K,N] that minimize the time of the thread with the most tiles.
-// N tiles need no copy but repeat the A reads and the fixed cost on every
-// zAIU, so M tiles win when K is large or N has too few sticks for all
-// threads. On 8 zAIUs, [512,1536]x[1536,384] gets 8 tiles of 64 rows (N tiles
-// of 64 would leave 2 zAIUs idle), and [512,384]x[384,1536] 8 tiles of 192
-// columns. Small matmuls may use fewer tiles than threads. N tiles are
-// multiples of n_unit columns.
+// For BT batches of a matmul Y[M,N] = A[M,K] x B[K,N] + C[N], choose the tile
+// sizes along M (ts_e2) and N (ts_e1), 0 for no split, that minimize the time
+// of the thread with the most tiles, as estimated by `cost` per tile, on
+// num_threads threads, one per zAIU. Tiles along N need no copy but repeat the
+// reads of A and the fixed cost on every zAIU, so tiles along M win when K is
+// large or N has too few sticks (64 columns each) for all threads. On 8 zAIUs,
+// A[512,1536] x B[1536,384] gets 8 tiles of 64 rows (6 tiles of 64 columns
+// would leave 2 zAIUs idle), and A[512,384] x B[384,1536] 8 tiles of 192
+// columns. Small matmuls may use fewer tiles than threads. M is split only if
+// can_split_m, and N tiles are multiples of n_unit columns.
 static void choose_matmul_tile_sizes(uint32_t BT, uint32_t M, uint32_t K,
     uint32_t N, uint32_t num_threads, matmul_tile_cost_fn cost,
     bool can_split_m, uint32_t n_unit, uint32_t *ts_e2, uint32_t *ts_e1) {
@@ -259,8 +280,10 @@ static void choose_matmul_tile_sizes(uint32_t BT, uint32_t M, uint32_t K,
       if (MT * NT == 1)
         continue;
       uint32_t num_tiles = BT * MT * NT;
-      // Uneven rounds of N tiles measure up to 30% slower than modeled, e.g.
-      // [3,512,384]x[384,1536] on 8 zAIUs: 106 us with 15 tiles, 81 with 6.
+      // Skip N splits with more tiles than threads, which then run the tiles
+      // in several rounds: these measure up to 30% slower than modeled, e.g.
+      // 3 batches of A[512,384] x B[384,1536] on 8 zAIUs take 106 us with 15
+      // tiles and 81 us with 6.
       if (num_tiles > num_threads && NT > 1)
         continue;
       double t =
@@ -452,15 +475,19 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
       input_c, &ts_e4, &ts_e2, &ts_e1, &split_bs_only, &split_m, &split_n);
   if (ts_status != ZDNN_OK)
     return ts_status;
-  // An int8 tile is not copied: an int8 A is not split along M, and an int8 C
-  // tile must be whole int8 sticks of 128 elements.
+  // For Y[M,N] = A[M,K] x B[K,N] + C[N]: zdnnx cannot copy int8 data, so a
+  // tile of an int8 tensor must be a view of the full tensor. An int8 A is not
+  // split along M, and an int8 C is split along N in whole int8 sticks of 128
+  // elements.
   bool int8_a = (input_a->transformed_desc->type == ZDNN_BINARY_INT8);
   bool int8_c = (input_c->transformed_desc->type == ZDNN_BINARY_INT8);
   uint32_t n_unit =
       int8_c ? 2 * AIU_2BYTE_CELLS_PER_STICK : AIU_2BYTE_CELLS_PER_STICK;
   ts_e1 = CEIL(ts_e1, n_unit) * n_unit;
-  // When the batches do not fill the zAIUs and M and N fit on a zAIU, choose
-  // the M and N tiles by cost and run all tiles in one parallel loop.
+  // For BS batches of Y[M,N] = A[M,K] x B[K,N] + C[N]: when splitting the
+  // batches alone does not keep all zAIUs busy, and M and N fit in one zAIU
+  // call, choose the M and N tiles with the cost model and run all tiles in
+  // one parallel loop.
   uint32_t num_threads = zdnnx_get_num_zaiu_threads();
   uint32_t BS = zdnnx_get_transformed_dim(input_a, E4);
   uint32_t N = zdnnx_get_transformed_dim(input_b, E1);
