@@ -60,9 +60,7 @@ void zdnnx_print_cost_params(FILE *f, const zdnnx_cost_params *params);
 // the time that the CPU spends copying the A and Y tiles when M is split
 // (split_m). The zAIU processes A and Y in whole stick pages of 32 rows and
 // reads B and writes Y in sticks of 64 columns, so m is rounded up to 32, and
-// n to 64 for the reads of B and the writes of Y. On z17, the defaults are
-// within about 15% of the measured times of the matmuls of the models that
-// om-benchmark runs.
+// n to 64 for the reads of B and the writes of Y.
 double zdnnx_get_matmul_tile_cost(const zdnnx_cost_params *params, uint32_t m,
     uint32_t K, uint32_t n, bool split_m);
 
@@ -70,9 +68,7 @@ double zdnnx_get_matmul_tile_cost(const zdnnx_cost_params *params, uint32_t m,
 // in int8, on one zAIU, plus the time that the CPU spends copying the A and Y
 // tiles when M is split (split_m). The zAIU computes 128 int8 columns of B at a
 // time and reads B in sticks of 64 columns, so n is rounded up to 128 for the
-// multiply-adds and to 64 for the reads of B. On z17, the defaults are within
-// about 15% of the measured times of the quantized matmuls of the models that
-// om-benchmark runs.
+// multiply-adds and to 64 for the reads of B.
 double zdnnx_get_quantized_matmul_tile_cost(const zdnnx_cost_params *params,
     uint32_t m, uint32_t K, uint32_t n, bool split_m);
 

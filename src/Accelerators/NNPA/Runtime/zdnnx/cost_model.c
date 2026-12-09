@@ -43,6 +43,7 @@
 // an NNPA build with ZDNNX_WITH_OMP, and run it on an idle machine:
 //   cmake --build . --target BenchZdnnxScaling
 //   ./<Config>/bin/BenchZdnnxScaling -k -t 8 -n 500 -w 20
+//
 // The tile terms are measured on one zAIU, and the copy and region terms on
 // matmuls split over -t threads, one per zAIU, so -t should be the number of
 // zAIUs that models use; with -t 1 the copy and region terms keep their
