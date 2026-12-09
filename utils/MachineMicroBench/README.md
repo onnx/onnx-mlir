@@ -39,6 +39,109 @@ python3 parallel.py check [--maccel=NNPA]
 
 The times come from `-profile-ir`, averaged by `make-report.py` (through `RunONNXModel.py --report`). The profile has a resolution of 1 us and adds a call before and after each node: at the smallest sizes, a node takes about as long as that call.
 
+## Example output
+
+From an M4 Max (unpinned, so noisier than a Linux run), abridged where marked `...`. First the prices:
+
+```bash
+python3 cost.py --march=apple-m4
+```
+
+prints the anchors and one price per pattern, then the price function (every enumerator is listed; abridged here):
+
+```
+machine model of -march=apple-m4: apple-m*, vector model arm64-neon, 16-byte SIMD
+work unit: one simple SIMD instruction = 0.0583 ns
+CallGop: one memcpy call = 11.7 units
+MemGop: one load or store = 2.1 units (from add, VL 4)
+
+prices, from one op per value over 262144 values; a scalar load or
+store (VL 1) is taken to cost what a vector one does
+  pattern  generic op          VL  units/instr  price
+  add      ArithmeticGop        4          1.0      1
+  abs      AbsGop               4          0.5      1
+...
+CostModel.cpp, for apple-m* (AppleMCostModel::getWorkPerInstruction returns it):
+// Measured with utils/MachineMicroBench/cost.py at 0.0583 ns per work unit:
+// AbsGop, ArithmeticGop, CallGop, ...
+// The others are not measured: simple ops 1, across-vector reductions 4,
+// CeilDivGop and FloorDivGop at RemGop's price.
+constexpr int64_t appleMWorkPerInstruction(GenericOps gop, bool isVector) {
+  switch (gop) {
+  case GenericOps::TrigGop:
+    return 80;
+  case GenericOps::TrigArcGop:
+  case GenericOps::TrigHyperbolicGop:
+    return 60;
+...
+  case GenericOps::MemGop:
+    return isVector ? 2 : 2; // A load or a store; scalar: not measured.
+  case GenericOps::LastGop:
+  case GenericOps::EstimatedVectorRegisterPressure:
+    return 0; // Metrics, not operations.
+  }
+  return 0; // Unreachable: every enumerator is listed above.
+}
+```
+
+The work unit is on the `work unit:` line (here 0.0583 ns): pass it to `fork` with `--unit`, so that `forkCost` is in the unit of these prices:
+
+```bash
+python3 parallel.py fork --march=apple-m4 --threads 1,4 --unit 0.0583
+```
+
+prints the raw times, then the constructor:
+
+```
+work unit: one simple SIMD instruction = 0.0583 ns (--unit, from cost.py)
+
+  threads  region ns  forkCost
+        1         41       703
+        4       8468    145257
+
+whole-buffer copy on 4 threads:
+  size     sequential us   parallel / sequential, by chunk
+                               64 KB    256 KB   1024 KB
+     64 KB            0.5           -         -         -
+    256 KB            2.7        3.91         -         -
+   1024 KB           10.8        1.30      1.28         -
+...
+ParallelModel.cpp, for apple-m* (forkCost is measured at expectedThreads = 4):
+AppleMParallelModel::AppleMParallelModel() {
+  minParTripCountFloor = 0;              // not measured: 0 on every target (now 0)
+  minAmortWork = 32;                     // not measured: 32 on every target (now 32)
+  maxForkCount = 2;                      // not measured: 2 on every target (now 2)
+  forkCost = 150000;                     // measured: 8468 ns / 0.0583 ns (now 120000)
+  expectedThreads = 4;                   // the deployments' usual thread count (now 4)
+  forkCostStatic = true;                 // true on a measured target (now on)
+  memcpyMinParallelBytes = 4 << 20;      // measured
+  memcpyChunkBytes = 256 << 10;          // measured
+}
+```
+
+Then paste both into `src/MachineModel/`, rebuild onnx-mlir, and check that its decisions are now right. This step measures no value: the first two measure numbers in isolation (a fork from an empty C region, prices from one op per value), while `check` tests whether onnx-mlir, using those numbers and each site's own work estimate (its `WorkMix`), places parallel regions well in the code it generates. It catches what the first two cannot:
+
+- a `forkCost` or prices that are off: the threshold lands at the wrong size, and `on` either goes parallel too early (slower than `seq`) or stays sequential too long (slower than `off`);
+- a wrong work estimate at one site: one pattern misbehaves while the others do not, so the fix is in that site's lowering, not in the target;
+- later regressions: rerun it after changing a lowering, to see that its decisions are still good.
+
+For example, `python3 parallel.py check --march=z17 --maccel=NNPA` on z17 (4 threads; two of its rows, abridged to S = 512) prints, in us:
+
+```
+us per pattern: off / on / seq; * where on and off place a region differently.
+Good: on is no slower than off at a *, and about seq or faster elsewhere.
+
+4 threads
+  pattern                      S=4                S=8               S=16               S=32               S=64              S=128              S=256              S=512
+  layer_norm          0.2/0.3/0.3*       1.0/0.4/0.4*       1.0/0.9/0.8*       1.0/1.1/1.0*       1.1/1.1/2.1        1.9/2.0/4.1        3.0/3.0/8.2       5.0/4.9/16.6
+  grid_sample1        2.0/1.6/1.5*       2.9/3.0/3.0*       4.1/4.1/5.2       7.4/7.5/10.3     14.0/13.8/20.4     26.7/26.5/39.9     52.5/53.0/80.1  103.8/104.1/158.3
+```
+
+- `layer_norm` does little work per value. Up to S = 32, `off` places a region and pays z17's fork (about 1 us here), while `on` stays sequential and is as fast as `seq`: the `*` marks show that the two builds decided differently. From S = 64 the work repays the fork, both go parallel, and they are 2 to 3 times faster than `seq` (4.9 against 16.6 us at S = 512).
+- `grid_sample1` does much more work per value, so its threshold comes earlier: `on` stays sequential at S = 4 and 8, and goes parallel from S = 16 (4.1 against 5.2 us), with a gain that grows with S (104 against 158 us at S = 512).
+
+In both, `on` is about as fast as the better of `off` and `seq` at every size, and the size where it switches moves with the work per value: the z17 values are good. A row where `on` is clearly slower than one of the two shows the problem the list above describes.
+
 ## Filling in a target's model
 
 Each script ends its summary with code to paste, which compiles as printed: `fork` prints the constructor of the target's `ParallelModel` subclass, each field commented with where its value comes from and the target's current value; `cost.py` prints its whole price function, every `GenericOps` enumerator listed as `CostModel.cpp` requires, equal prices grouped. Both are named for the target `--march` selects (`Z17ParallelModel`, `z17WorkPerInstruction`, ...; `NewTarget...` for a target without classes of its own yet), and every summary starts with that target and its vector model. They come from the line `MachineModel::create` prints with `--debug-only=dialect_builder`, so a Release build without assertions prints neither the target nor the current values: check that the target is the one being calibrated.
