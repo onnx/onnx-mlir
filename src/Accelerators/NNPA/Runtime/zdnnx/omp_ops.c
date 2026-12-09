@@ -62,6 +62,16 @@ void zdnnx_set_num_zaiu_threads(uint32_t num_threads) {
   zdnnx_num_zaiu_threads = num_threads;
 }
 
+static void record_tile_status(zdnn_status *status, zdnn_status tile_status) {
+  if (tile_status == ZDNN_OK)
+    return;
+#pragma omp critical(zdnnx_tile_status)
+  {
+    if (*status == ZDNN_OK)
+      *status = tile_status;
+  }
+}
+
 // Elementwise ops on smaller tensors run on one zAIU. Splitting pays off from
 // about 64 KB: on z17 with 8 zAIUs, a [1,128,384] add (96 KB) is 20% faster
 // split, a [1,64,384] add (48 KB) is not. It pays off even more when the
@@ -284,21 +294,20 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
       zdnnx_copy_data_to_tile(&tc);
       zdnn_status s = zdnnx_seq_matmul(&ta.data, &tb.data, &tc.data,
           transpose_a, transpose_b, op_type, &ty.data, is_bcast);
-      zdnnx_copy_data_to_full(&ty);
+      if (s == ZDNN_OK)
+        zdnnx_copy_data_to_full(&ty);
       zdnnx_free_tile_buffer(&ta);
       zdnnx_free_tile_buffer(&tb);
       zdnnx_free_tile_buffer(&tc);
       zdnnx_free_tile_buffer(&ty);
-      if (s != ZDNN_OK) {
-#pragma omp atomic write
-        status = s;
-      }
+      record_tile_status(&status, s);
     }
     return status;
   }
 
   // Iterate over the tiles along the first dim of A.
   // Only enable parallelism at this level if there are enough work.
+  zdnn_status status = ZDNN_OK;
   int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_threads) if (split_bs_only)
   for (uint32_t bs = 0; bs < BT; ++bs) {
@@ -330,16 +339,18 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
         zdnnx_set_tile(&si_y, &ty, NULL, bs, 0, m, n);
 
         /* Operation */
-        zdnnx_seq_matmul(&ta.data, &tb.data, &tc.data, transpose_a, transpose_b,
-            op_type, &ty.data, is_bcast);
+        zdnn_status s = zdnnx_seq_matmul(&ta.data, &tb.data, &tc.data,
+            transpose_a, transpose_b, op_type, &ty.data, is_bcast);
 
         /* Copy the output tile at (0, 0, m, n) to the full output. */
-        zdnnx_copy_data_to_full(&ty);
+        if (s == ZDNN_OK)
+          zdnnx_copy_data_to_full(&ty);
 
         /* Free the B, C and Y tile buffers. */
         zdnnx_free_tile_buffer(&tb);
         zdnnx_free_tile_buffer(&tc);
         zdnnx_free_tile_buffer(&ty);
+        record_tile_status(&status, s);
       }
 
       // Free the A tile buffer.
@@ -347,7 +358,7 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
     }
   }
 
-  return ZDNN_OK;
+  return status;
 }
 
 zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
@@ -443,21 +454,20 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
       zdnn_status s = zdnn_quantized_matmul_op(&ta.data, &tb.data, &tc.data,
           op_type, clip_min, clip_max, disable_clipping, dequantize,
           pre_computed, NULL, &ty.data);
-      zdnnx_copy_data_to_full(&ty);
+      if (s == ZDNN_OK)
+        zdnnx_copy_data_to_full(&ty);
       zdnnx_free_tile_buffer(&ta);
       zdnnx_free_tile_buffer(&tb);
       zdnnx_free_tile_buffer(&tc);
       zdnnx_free_tile_buffer(&ty);
-      if (s != ZDNN_OK) {
-#pragma omp atomic write
-        status = s;
-      }
+      record_tile_status(&status, s);
     }
     return status;
   }
 
   // Iterate over the tiles along the first dim of A.
   // Only enable parallelism at this level if there are enough work.
+  zdnn_status status = ZDNN_OK;
 #pragma omp parallel for num_threads(num_threads) if (split_bs_only)
   for (uint32_t bs = 0; bs < BT; ++bs) {
     zdnnx_bind_zaiu_thread(master_chip);
@@ -488,17 +498,19 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
 
         /* Operation */
         // TODO: could we reuse work_area in the parallel scenario?
-        zdnn_quantized_matmul_op(&ta.data, &tb.data, &tc.data, op_type,
-            clip_min, clip_max, disable_clipping, dequantize, pre_computed,
-            NULL, &ty.data);
+        zdnn_status s = zdnn_quantized_matmul_op(&ta.data, &tb.data, &tc.data,
+            op_type, clip_min, clip_max, disable_clipping, dequantize,
+            pre_computed, NULL, &ty.data);
 
         /* Copy the output tile at (0, 0, m, n) to the full output. */
-        zdnnx_copy_data_to_full(&ty);
+        if (s == ZDNN_OK)
+          zdnnx_copy_data_to_full(&ty);
 
         /* Free the B, C and Y tile buffers. */
         zdnnx_free_tile_buffer(&tb);
         zdnnx_free_tile_buffer(&tc);
         zdnnx_free_tile_buffer(&ty);
+        record_tile_status(&status, s);
       }
 
       // Free the A tile buffer.
@@ -506,7 +518,7 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
     }
   }
 
-  return ZDNN_OK;
+  return status;
 }
 
 // Shape of a 4D view of an elementwise operand with as much as possible in
@@ -590,6 +602,7 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
   uint32_t num_tiles_e3 = zdnnx_get_num_tiles(&si_x, E3);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_x, E2);
   uint32_t num_tiles_e1 = zdnnx_get_num_tiles(&si_x, E1);
+  zdnn_status status = ZDNN_OK;
   int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(4)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
@@ -603,20 +616,21 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
           zdnnx_set_tile(&si_y, &ty, NULL, e4, e3, e2, e1);
           zdnnx_copy_data_to_tile(&tx);
 
-          zdnnx_seq_unary_elementwise(
+          zdnn_status s = zdnnx_seq_unary_elementwise(
               &tx.data, scalar_input, &ty.data, op_type);
-
-          zdnnx_copy_data_to_full(&ty);
+          if (s == ZDNN_OK)
+            zdnnx_copy_data_to_full(&ty);
 
           // Free buffers.
           zdnnx_free_tile_buffer(&tx);
           zdnnx_free_tile_buffer(&ty);
+          record_tile_status(&status, s);
         }
       }
     }
   }
 
-  return ZDNN_OK;
+  return status;
 }
 
 zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
@@ -684,6 +698,7 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
   uint32_t num_tiles_e3 = zdnnx_get_num_tiles(&si_a, E3);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_a, E2);
   uint32_t num_tiles_e1 = zdnnx_get_num_tiles(&si_a, E1);
+  zdnn_status status = ZDNN_OK;
   int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(4)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
@@ -701,20 +716,22 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
           zdnnx_copy_data_to_tile(&ta);
           zdnnx_copy_data_to_tile(&tb);
 
-          zdnnx_seq_binary_elementwise(&ta.data, &tb.data, &ty.data, op_type);
-
-          zdnnx_copy_data_to_full(&ty);
+          zdnn_status s = zdnnx_seq_binary_elementwise(
+              &ta.data, &tb.data, &ty.data, op_type);
+          if (s == ZDNN_OK)
+            zdnnx_copy_data_to_full(&ty);
 
           // Free buffers.
           zdnnx_free_tile_buffer(&ta);
           zdnnx_free_tile_buffer(&tb);
           zdnnx_free_tile_buffer(&ty);
+          record_tile_status(&status, s);
         }
       }
     }
   }
 
-  return ZDNN_OK;
+  return status;
 }
 
 zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
@@ -778,6 +795,7 @@ zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
   // TODO: could we reuse save_area in particular in the parallel scenario?
   uint32_t num_tiles_e4 = zdnnx_get_num_tiles(&si_x, E4);
   uint32_t num_tiles_e2 = zdnnx_get_num_tiles(&si_x, E2);
+  zdnn_status status = ZDNN_OK;
   int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(num_tiles) collapse(2)
   for (uint32_t e4 = 0; e4 < num_tiles_e4; ++e4) {
@@ -790,15 +808,17 @@ zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
       zdnnx_set_tile(&si_y, &ty, NULL, e4, 0, e2, 0);
 
       zdnnx_copy_data_to_tile(&tx);
-      zdnnx_seq_softmax(&tx.data, NULL, act_func, &ty.data);
-      zdnnx_copy_data_to_full(&ty);
+      zdnn_status s = zdnnx_seq_softmax(&tx.data, NULL, act_func, &ty.data);
+      if (s == ZDNN_OK)
+        zdnnx_copy_data_to_full(&ty);
 
       // Free buffers.
       zdnnx_free_tile_buffer(&tx);
       zdnnx_free_tile_buffer(&ty);
+      record_tile_status(&status, s);
     }
   }
-  return ZDNN_OK;
+  return status;
 }
 
 // Splits of the SDPA operands. Q and Out tiles are (i4, i2), K and V tiles i4,

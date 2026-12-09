@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #endif
@@ -131,8 +132,12 @@ void zdnnx_bind_zaiu_thread(int master_chip) {
   int chip = (master_chip + tid) % zdnnx_num_chips;
   if (chip == zdnnx_bound_chip)
     return;
-  sched_setaffinity(0, sizeof(cpu_set_t), &zdnnx_chip_cpus[chip]);
-  zdnnx_bound_chip = chip;
+  if (sched_setaffinity(0, sizeof(cpu_set_t), &zdnnx_chip_cpus[chip]) == 0)
+    zdnnx_bound_chip = chip;
+#ifdef ZDNNX_DEBUG
+  else
+    printf("[zdnnx] sched_setaffinity failed: %s\n", strerror(errno));
+#endif
 #endif
 }
 
