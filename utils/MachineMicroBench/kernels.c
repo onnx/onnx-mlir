@@ -48,8 +48,9 @@ static int cmp(const void *a, const void *b) {
 
 // Median ns of one call of fn (est_ns, a guess of it, sizes the samples).
 static double median_ns(void (*fn)(void), double est_ns) {
-  long calls = est_ns > 1 ? (long)(2e6 / est_ns) : 2000000;
-  calls = calls < 1 ? 1 : calls;
+  long calls = (long)(2e6 / (est_ns > 1 ? est_ns : 1));
+  if (calls < 1)
+    calls = 1;
   double s[REPS];
   fn(); // Warm up caches and the thread pool.
   for (int r = 0; r < REPS; ++r) {
@@ -132,15 +133,12 @@ int main(void) {
 
   double fork = median_ns(empty_region, 1000);
   printf("empty_region, %d, %.5f\n", omp_get_max_threads(), fork);
-  static const long chunks[] = {64L << 10, 256L << 10, 1L << 20};
   for (bytes = 64L << 10; bytes <= maxBytes; bytes *= 4) {
     printf("memcpy_seq, %ld, %.5f\n", bytes, median_ns(memcpy_seq, bytes / 20));
-    for (int k = 0; k < 3; ++k) {
-      chunk = chunks[k];
+    for (chunk = 64L << 10; chunk <= 1L << 20; chunk *= 4) // 64 KB to 1 MB.
       if (chunk < bytes) // One chunk: no parallel copy.
         printf("memcpy_par_%ld, %ld, %.5f\n", chunk, bytes,
             median_ns(memcpy_par, fork + bytes / 20));
-    }
   }
   return 0;
 }

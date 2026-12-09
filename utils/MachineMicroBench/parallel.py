@@ -37,15 +37,17 @@ sys.dont_write_bytecode = True  # No __pycache__ next to the scripts.
 import common  # noqa: E402
 import models  # noqa: E402
 
-COPIES = 8
 SIZES = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
+GAIN = 0.8  # A parallel copy must take at most this much of the sequential time.
+# ParallelModel fields no script measures, at the value every target uses.
+NOT_MEASURED = {"minParTripCountFloor": "0", "minAmortWork": "32", "maxForkCount": "2"}
 
 
-def memcpy_gate(k, gain=0.8):
-    """Return (table lines, gate, chunk) of the parallel whole-buffer copy."""
-    # gate: the smallest size from which a parallel copy takes at most `gain`
-    # of the sequential time at every larger size; chunk: the smallest one
-    # within 5% of the best over those sizes.
+def memcpy_gate(k):
+    """Return (table lines, (gate, chunk)) of the parallel whole-buffer copy."""
+    # gate: the smallest size from which a parallel copy takes at most GAIN of
+    # the sequential time at every larger size; chunk: the smallest one within
+    # 5% of the best over those sizes.
     seq = k["memcpy_seq"]
     par = {
         int(n.rsplit("_", 1)[1]): t for n, t in k.items() if n.startswith("memcpy_par_")
@@ -58,22 +60,22 @@ def memcpy_gate(k, gain=0.8):
             f"{r[b]:10.2f}" if b in r else f"{'-':>10s}" for r in ratio.values()
         )
         lines.append(f"  {b >> 10:5d} KB {seq[b] / 1e3:14.1f}  {cells}")
-    best = {
-        b: min(r[b] for r in ratio.values() if b in r)
-        for b in seq
-        if any(b in r for r in ratio.values())
-    }
+    best = {}  # size -> the best ratio over the chunks measured at it
+    for r in ratio.values():
+        for b, v in r.items():
+            best[b] = min(best.get(b, v), v)
     sizes = sorted(best)
     gate = next(
-        (b for i, b in enumerate(sizes) if max(best[s] for s in sizes[i:]) <= gain),
+        (b for i, b in enumerate(sizes) if max(best[s] for s in sizes[i:]) <= GAIN),
         None,
     )
     if gate is None:
-        return lines, None, None
+        return lines, (None, None)
     total = {
         c: sum(r[b] for b in sizes if b >= gate) for c, r in ratio.items() if gate in r
     }
-    return lines, gate, min(c for c in total if total[c] <= 1.05 * min(total.values()))
+    chunk = min(c for c in total if total[c] <= 1.05 * min(total.values()))
+    return lines, (gate, chunk)
 
 
 def kib(b):
@@ -101,7 +103,7 @@ def fork(args, out, cpus):
     gates = {}
     for n, k in runs.items():
         if n > 1:
-            table, *gates[n] = memcpy_gate(k)
+            table, gates[n] = memcpy_gate(k)
             lines += [f"\nwhole-buffer copy on {n} threads:"] + table
 
     t = min(runs, key=lambda n: abs(n - args.expected_threads))
@@ -109,29 +111,28 @@ def fork(args, out, cpus):
     gate, chunk = gates.get(t, (None, None))
     name, _, now = common.target(args.march, out)
 
-    def was(field):
-        """The target's current value of a field, when onnx-mlir gives it."""
-        return f" (now {now[field]})" if field in now else ""
-
     # The constructor, ready to paste: measured fields from this run, the
     # others at the values every measured target uses.
     entry = [
-        ("minParTripCountFloor", "0", "not measured: 0 on every target" + was("minParTripCountFloor")),
-        ("minAmortWork", "32", "not measured: 32 on every target" + was("minAmortWork")),
-        ("maxForkCount", "2", "not measured: 2 on every target" + was("maxForkCount")),
-        ("forkCost", str(int(float(f"{ns / unit:.2g}"))), f"measured: {ns:.0f} ns / {unit:.4f} ns" + was("forkCost")),
-        ("expectedThreads", str(t), "the deployments' usual thread count" + was("expectedThreads")),
-        ("forkCostStatic", "true", "true on a measured target" + was("fork-cost-static")),
+        (f, v, f"not measured: {v} on every target") for f, v in NOT_MEASURED.items()
+    ]
+    entry += [
+        ("forkCost", str(int(float(f"{ns / unit:.2g}"))), f"measured: {ns:.0f} ns / {unit:.4f} ns"),
+        ("expectedThreads", str(t), "the deployments' usual thread count"),
+        ("forkCostStatic", "true", "true on a measured target"),
         ("memcpyMinParallelBytes", kib(gate) if gate else "64 << 20", "measured" if gate else "no size gained: keep it large"),
         ("memcpyChunkBytes", kib(chunk) if chunk else "1 << 20", "measured" if chunk else "unused"),
     ]  # fmt: skip
-    cls = f"{common.class_prefix(name)}ParallelModel"
+    cls = f"{common.class_prefix(name, common.PARALLEL_CLASS)}ParallelModel"
     lines.append(
         f"\nParallelModel.cpp, for {name or 'the target of -march=' + args.march}"
         f" (forkCost is measured at expectedThreads = {t}):"
     )
     lines.append(f"{cls}::{cls}() {{")
     for field, value, why in entry:
+        # The target's current value, where the debug line gives one.
+        current = now.get("fork-cost-static" if field == "forkCostStatic" else field)
+        why += f" (now {current})" if current else ""
         lines.append(f"  {field + ' = ' + value + ';':38s} // {why}")
     lines.append("}")
     common.write_summary(out, lines)
@@ -149,7 +150,7 @@ def check(args, out, cpus):
     base = f"-O3 -march={args.march}{maccel}"
     times, plans = {}, {}  # (S, build, threads) -> pattern -> us, decisions
     for S in SIZES:
-        text, values = models.build(names, S, COPIES)
+        text, values = models.build(names, S, common.COPIES)
         model = os.path.join(out, f"model-{S}.mlir")
         with open(model, "w") as f:
             f.write(text)
@@ -166,9 +167,10 @@ def check(args, out, cpus):
                 model, values, os.path.join(out, f"{S}-{build}-{n}"), opts, n, cpus
             )
             if logs:
-                times[S, build, n] = common.pattern_times(logs[1], COPIES)
+                compile_log, run_log = logs
+                times[S, build, n] = common.pattern_times(run_log, common.COPIES)
                 plan = collections.defaultdict(set)
-                for r in common.report(logs[0], "par") if build != "seq" else []:
+                for r in common.report(compile_log, "par"):  # None for seq.
                     plan[r[0]].add(r[1:])
                 plans[S, build, n] = plan
 
@@ -177,8 +179,9 @@ def check(args, out, cpus):
         t = times.get((S, build, n), {}).get(p)
         return "-" if t is None else f"{t:.1f}"
 
+    name, vector, _ = common.target(args.march, out)
     lines = [
-        common.describe_target(args.march, out),
+        common.describe_target(args.march, name, vector),
         "us per pattern: off / on / seq; * where on and off place a region differently."
         "\nGood: on is no slower than off at a *, and about seq or faster elsewhere.",
     ]
@@ -190,13 +193,11 @@ def check(args, out, cpus):
         for p in names:
             cells = ""
             for S in SIZES:
-                mark = (
-                    "*"
-                    if plans.get((S, "on", n), {}).get(p)
-                    != plans.get((S, "off", n), {}).get(p)
-                    else " "
+                on, off = (plans.get((S, b, n), {}).get(p) for b in ("on", "off"))
+                cell = "/".join(
+                    us(S, b, m, p) for b, m in (("off", n), ("on", n), ("seq", 1))
                 )
-                cells += f"{us(S, 'off', n, p) + '/' + us(S, 'on', n, p) + '/' + us(S, 'seq', 1, p) + mark:>19s}"
+                cells += f"{cell + ('*' if on != off else ' '):>19s}"
             lines.append(f"  {p:13s}{cells}")
     common.write_summary(out, lines)
 

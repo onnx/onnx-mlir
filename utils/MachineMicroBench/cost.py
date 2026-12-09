@@ -36,7 +36,7 @@ sys.dont_write_bytecode = True  # No __pycache__ next to the scripts.
 import common  # noqa: E402
 import models  # noqa: E402
 
-S, COPIES = 4096, 8  # 1 MB per tensor: well above the profile's 1 us, in L2.
+S = 4096  # 1 MB per tensor: well above the profile's 1 us, in L2.
 
 # SIMD register bytes of each vector model (VectorModel::getName), "none" for
 # no SIMD.
@@ -49,10 +49,8 @@ VECTOR_BYTES = {
 }
 # Generic ops no pattern measures, and the price they get: simple ops 1, the
 # across-vector reductions 4 (the estimate of every table), metrics 0.
-ACROSS, METRICS = ("MinMaxAcrossGop", "SumAcrossGop"), (
-    "LastGop",
-    "EstimatedVectorRegisterPressure",
-)
+ACROSS = ("MinMaxAcrossGop", "SumAcrossGop")
+METRICS = ("LastGop", "EstimatedVectorRegisterPressure")
 
 
 def price(x):
@@ -75,12 +73,7 @@ def generic_ops():
     )
     if not os.path.exists(path):
         return []
-    text = open(path).read()
-    body = text[
-        text.index("enum class GenericOps {") : text.index(
-            "};", text.index("enum class GenericOps")
-        )
-    ]
+    body = open(path).read().split("enum class GenericOps {")[1].split("};")[0]
     return re.findall(r"^\s*(\w+),", body, re.M)
 
 
@@ -89,22 +82,22 @@ def price_function(name, prices, unit):
     # Every enumerator listed, equal prices grouped, no default (a new
     # GenericOps value must be priced). Ops no pattern measures get the values
     # every table gives them; the integer divides share RemGop's price.
-    measured = sorted(prices)
-    every = dict(prices, ArithmeticGop=1)
-    for gop in generic_ops():
-        if gop not in every:
+    gops = generic_ops()
+    every = dict(prices)
+    for gop in gops:
+        if gop not in every and gop not in METRICS:
             if gop in ("CeilDivGop", "FloorDivGop") and "RemGop" in prices:
                 every[gop] = prices["RemGop"]
             else:
-                every[gop] = 0 if gop in METRICS else 4 if gop in ACROSS else 1
+                every[gop] = 4 if gop in ACROSS else 1
     mem = every.pop("MemGop")
-    metrics = [g for g in METRICS if every.pop(g, None) is not None]
-    fn = common.class_prefix(name)
-    fn = fn[0].lower() + fn[1:] + "WorkPerInstruction"
+    metrics = [g for g in METRICS if g in gops]
+    prefix = common.class_prefix(name, common.COST_CLASS)
+    fn = prefix[0].lower() + prefix[1:] + "WorkPerInstruction"
     lines = [
-        f"\nCostModel.cpp, for {name or 'this target'} ({common.class_prefix(name)}CostModel::getWorkPerInstruction returns it):",
+        f"\nCostModel.cpp, for {name or 'this target'} ({prefix}CostModel::getWorkPerInstruction returns it):",
         f"// Measured with utils/MachineMicroBench/cost.py at {unit:.4f} ns per work unit:",
-        f"// {', '.join(g for g in measured)}.",
+        f"// {', '.join(sorted(prices))}.",
         "// The others are not measured: simple ops 1, across-vector reductions 4,",
         "// CeilDivGop and FloorDivGop at RemGop's price.",
         f"constexpr int64_t {fn}(GenericOps gop, bool isVector) {{",
@@ -151,13 +144,15 @@ def main():
     vector_bytes = args.vector_bytes or VECTOR_BYTES.get(vector, 16)
     k = common.run_kernels(common.build_kernels(out), 1, cpus, out)
     unit = k["unit"][0]
+    call = call_ns(k["memcpy_call"]) / unit
     lines = [
-        common.describe_target(args.march, out) + f", {vector_bytes}-byte SIMD",
+        common.describe_target(args.march, target, vector)
+        + f", {vector_bytes}-byte SIMD",
         f"work unit: one simple SIMD instruction = {unit:.4f} ns",
-        f"CallGop: one memcpy call = {call_ns(k['memcpy_call']) / unit:.1f} units",
+        f"CallGop: one memcpy call = {call:.1f} units",
     ]
 
-    text, values = models.build(names, S, COPIES)
+    text, values = models.build(names, S, common.COPIES)
     model = os.path.join(out, "model.mlir")
     with open(model, "w") as f:
         f.write(text)
@@ -171,8 +166,9 @@ def main():
     )
     if not logs:
         common.fail("the model run failed")
-    times = common.pattern_times(logs[1], COPIES)
-    simd = {r[0] for r in common.report(logs[0], "simd") if r[3] > 1}
+    compile_log, run_log = logs
+    times = common.pattern_times(run_log, common.COPIES)
+    simd = {r[0] for r in common.report(compile_log, "simd") if r[3] > 1}
 
     def per_instruction(name):
         """(vector length, units per instruction with its loads and store)."""
@@ -188,7 +184,7 @@ def main():
         "\nstore (VL 1) is taken to cost what a vector one does"
     )
     lines.append(f"  {'pattern':8s} {'generic op':18s}  VL  units/instr  price")
-    prices = {"MemGop": price(mem), "CallGop": price(call_ns(k["memcpy_call"]) / unit)}
+    prices = {"MemGop": price(mem), "CallGop": price(call)}
     for name in names:
         q = models.PATTERNS[name]
         if name not in times:

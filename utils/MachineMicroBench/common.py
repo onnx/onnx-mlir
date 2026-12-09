@@ -21,8 +21,11 @@ import shutil
 import subprocess
 import sys
 
+import models
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ITERATIONS = 30  # Measured runs of each model, after one warmup run.
+COPIES = 8  # Copies of each pattern in a model.
 
 
 def fail(msg):
@@ -168,34 +171,43 @@ def run_kernels(exe, n, cpu_list, out):
 
 
 def run_model(model, input_values, run_dir, opts, n, cpu_list):
-    """Compile, run and profile a .mlir model on n threads; return its logs."""
+    """Compile a .mlir model unpinned, then run and profile it on n pinned threads."""
+    # Returns (compile log, run log), or None if a step fails. The compiled
+    # model is cached in run_dir/cache, so a rerun only runs it.
     script = shutil.which("RunONNXModel.py") or os.path.join(
         HERE, "..", "RunONNXModel.py"
     )
-    # Returns (compile log, run log), or None if the run fails.
-    cache = os.path.join(run_dir, "cache")  # The compiled model, for reruns.
-    logs = [os.path.join(run_dir, f) for f in ("compile.log", "run.log")]
+    cache = os.path.join(run_dir, "cache")
+    compile_log = os.path.join(run_dir, "compile.log")
+    run_log = os.path.join(run_dir, "run.log")
     os.makedirs(run_dir, exist_ok=True)
     profile = "ZHigh" if "-maccel=NNPA" in opts else "Onnx"
+    base = [sys.executable, script, "-m", model, "-c", f"{opts} -profile-ir={profile}"]
+    base += ["--cache-model", cache]
+    env = dict(os.environ, ONNX_MLIR_HOME=onnx_mlir_home())
+    # Compiled first and unpinned: on every core, and away from the timed runs.
+    if not os.path.exists(os.path.join(cache, "model.so")):
+        cmd = base + ["-C", "--write-compile-log", compile_log]
+        if not run(cmd, os.path.join(run_dir, "compile.out"), env):
+            print(f"  FAILED to compile, see {run_dir}")
+            return None
     # --report: make-report.py's average time of each node (-l 3), after the
     # warmup run and without its small-op cutoff (-m 0), in the run log.
-    cmd = [
-        sys.executable, script, "-m", model,
-        "-c", f"{opts} -profile-ir={profile}",
-        "--input-value", input_values,
-        "--cache-model", cache,
-        "--write-runtime-log", os.path.join(run_dir, "runtime.log"),
-        "--report=-l 3 -u us -m 0",
-        "-w", "1", "-n", str(ITERATIONS),
-    ]  # fmt: skip
-    if not os.path.exists(os.path.join(cache, "model.so")):
-        cmd += ["--write-compile-log", logs[0]]
-    cmd, env = pinned(cmd, n, cpu_list)
+    cmd, env = pinned(
+        base + [
+            "--input-value", input_values,
+            "--write-runtime-log", os.path.join(run_dir, "runtime.log"),
+            "--report=-l 3 -u us -m 0",
+            "-w", "1", "-n", str(ITERATIONS),
+        ],
+        n,
+        cpu_list,
+    )  # fmt: skip
     env["ONNX_MLIR_HOME"] = onnx_mlir_home()
-    if not run(cmd, logs[1], env):
-        print(f"  FAILED, see {logs[1]}")
+    if not run(cmd, run_log, env):
+        print(f"  FAILED, see {run_log}")
         return None
-    return logs[0], logs[1]
+    return compile_log, run_log
 
 
 def target(march, out):
@@ -204,8 +216,6 @@ def target(march, out):
     # "machine model <name> for triple ...: vector <vector model>, <field> <value>,
     # ...". Returns (name, vector model, {field: value}), or (None, None, {}) for
     # a build without --debug-only (Release without assertions).
-    import models  # Here, not at the top: models.py does not need common.py.
-
     model = os.path.join(out, "target.mlir")
     with open(model, "w") as f:
         f.write(models.build(["abs"], 1, 1)[0])
@@ -220,18 +230,21 @@ def target(march, out):
     return m.group(1), vector.group(1) if vector else None, fields
 
 
-def class_prefix(name):
-    """The prefix of a machine model's classes (Z17 for Z17CostModel, ...)."""
-    # The targets with their own classes; a target without, e.g. one that uses
-    # GenericParallelModel today, gets a placeholder to rename.
-    return {"z17/arch15": "Z17", "z16/arch14": "Z16", "apple-m*": "AppleM"}.get(
-        name, "NewTarget"
-    )
+# The classes MachineModel::create picks for each target, by prefix: z14 to
+# z16 use z17's prices. A target missing here has no class of its own yet
+# (DefaultCostModel, GenericParallelModel), so a new one gets a placeholder.
+COST_CLASS = {"z17/arch15": "Z17", "z16/arch14": "Z17", "z15/arch13": "Z17"}
+COST_CLASS.update({"z14/arch12": "Z17", "apple-m*": "AppleM"})
+PARALLEL_CLASS = {"z17/arch15": "Z17", "z16/arch14": "Z16", "apple-m*": "AppleM"}
 
 
-def describe_target(march, out):
-    """A line naming the machine model -march selects, for a summary."""
-    name, vector, _ = target(march, out)
+def class_prefix(name, classes):
+    """The class prefix of a target in COST_CLASS or PARALLEL_CLASS (Z17, ...)."""
+    return classes.get(name, "NewTarget")
+
+
+def describe_target(march, name, vector):
+    """A line naming the machine model of -march (from target()), for a summary."""
     if not name:
         return f"machine model of -march={march}: unknown (needs a Debug build)"
     return f"machine model of -march={march}: {name}, vector model {vector}"

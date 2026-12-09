@@ -33,12 +33,13 @@ NORMAL, POSITIVE = "min-3max3", "min0.5max3"
 class Model:
     def __init__(self, S):
         self.S, self.args, self.lines, self.results, self.types = S, [], [], [], {}
-        self.rng, self.copies = random.Random(0), {}
+        self.rng, self.copy, self.shared = random.Random(0), None, {}
 
     def start(self, pattern, copy):
         """Start a copy of a pattern: its nodes, and the copy's shared inputs."""
         self.node, self.index = f"{pattern}_{copy}", 0
-        self.shared = self.copies.setdefault(copy, {})
+        if copy != self.copy:  # build() adds the patterns of one copy in a row.
+            self.copy, self.shared = copy, {}
 
     def _new(self, ty, prefix="%v"):
         """A new SSA name of type `ty`."""
@@ -69,9 +70,8 @@ class Model:
     def op(self, op, *operands, attrs="", elem="f32", results=1):
         """Add one node, named for the pattern; return its first result."""
         outs = [self._new(f"tensor<*x{elem}>") for _ in range(results)]
-        attrs = (
-            attrs + ", " if attrs else ""
-        ) + f'onnx_node_name = "{self.node}_{self.index}"'
+        name = f'onnx_node_name = "{self.node}_{self.index}"'
+        attrs = f"{attrs}, {name}" if attrs else name
         self.index += 1
         ins = ", ".join(self.types.get(o, "none") for o in operands)
         res = ", ".join(self.types[o] for o in outs)
@@ -229,7 +229,8 @@ def grid_sample(n):
     return Pattern(build)
 
 
-PATTERNS["grid_sample1"], PATTERNS["grid_sample4"] = grid_sample(1), grid_sample(4)
+for _n in (1, 4):
+    PATTERNS[f"grid_sample{_n}"] = grid_sample(_n)
 
 
 @pattern("pow_row")
