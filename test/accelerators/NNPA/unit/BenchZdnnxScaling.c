@@ -448,8 +448,8 @@ typedef struct {
 #define PARAM(f)                                                               \
   { #f, offsetof(zdnnx_cost_params, f) }
 #define LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
-#define MAX_FIT_PARAMS 4
-#define MAX_SAMPLES 64
+#define MAX_FIT_PARAMS 5
+#define MAX_SAMPLES 128
 
 static double *param_ref(zdnnx_cost_params *params, const Param *p) {
   return (double *)((char *)params + p->offset);
@@ -584,16 +584,32 @@ static double time_tile_copies(
   return times[iters / 2];
 }
 
-// Measure the samples of kind for all m, K and n of the grid, lists ended by
-// 0: tiles A[m,K] x B[K,n] on one zAIU, or the copies of T tiles of m rows of
-// A[T * m, K] x B[K,n] on T threads.
-static int measure_grid(FitKind kind, const uint32_t grid[3][5], int T,
-    int iters, int warmup, double *times, Sample *s) {
+// The matmuls A[m,K] x B[K,n] for all m and all (K, n) of the lists, ended by
+// 0.
+typedef struct {
+  uint32_t m[9];
+  uint32_t kn[8][2];
+} ShapeGroup;
+
+// Measure the samples of kind for the shapes (m, K, n) of the groups, each
+// once: tiles A[m,K] x B[K,n] on one zAIU, or the copies of T tiles of m rows
+// of A[T * m, K] x B[K,n] on T threads.
+static int measure_shapes(FitKind kind, const ShapeGroup *g, int num_groups,
+    int T, int iters, int warmup, double *times, Sample *s) {
   int num = 0;
-  for (int a = 0; a < 5 && grid[0][a]; ++a)
-    for (int b = 0; b < 5 && grid[1][b]; ++b)
-      for (int d = 0; d < 5 && grid[2][d]; ++d) {
-        uint32_t m = grid[0][a], K = grid[1][b], n = grid[2][d];
+  for (int i = 0; i < num_groups; ++i)
+    for (int a = 0; a < LEN(g[i].m) && g[i].m[a]; ++a)
+      for (int b = 0; b < LEN(g[i].kn) && g[i].kn[b][0]; ++b) {
+        uint32_t m = g[i].m[a], K = g[i].kn[b][0], n = g[i].kn[b][1];
+        int j = 0;
+        while (j < num && (s[j].m != m || s[j].K != K || s[j].n != n))
+          ++j;
+        if (j < num)
+          continue;
+        if (num == MAX_SAMPLES) {
+          fprintf(stderr, "too many samples\n");
+          exit(2);
+        }
         Sample *x = &s[num++];
         *x = (Sample){.m = m, .K = K, .n = n};
         Case c = {0};
@@ -668,14 +684,48 @@ static int measure_regions(
 // copy and region parameters on matmuls split over T threads. The model has
 // one region cost for both matmul ops, so it is fitted on the regions of both.
 // With T = 1, the copy and region parameters keep their current values.
+//
+// The tiles are the matmuls of the models that om-benchmark runs on z17, at
+// all its sequence lengths and batch sizes, as their profiles show them: the
+// sizes of the stickified tensors, so m is rounded up to 32 rows, K to 32 or 64
+// and n to 64 columns, e.g. a matmul of one row has m = 32.
 static void calibrate_cost_model(int T, int iters, int warmup) {
-  static const uint32_t mm_grid[3][5] = {
-      {1, 128, 512}, {256, 1024, 2048}, {64, 256, 1024, 2048}};
-  static const uint32_t qmm_grid[3][5] = {
-      {1, 256, 2048}, {1024, 2048}, {64, 128, 1024, 4096}};
-  static const uint32_t copy_grid[3][5] = {{64, 256}, {384, 1536}, {384, 1536}};
-  static const Param mm_params[] = {
-      PARAM(mm_call_us), PARAM(mm_mac_us), PARAM(mm_a_elem_us)};
+  static const ShapeGroup mm_groups[] = {
+      // EuroBERT/EuroBERT-210m (seq 32 to 2048), google-bert/bert-base-uncased,
+      // distilbert/distilbert-base-uncased-finetuned-sst-2-english,
+      // almanach/camembert-base and
+      // ibm-granite/granite-embedding-278m-multilingual (seq 32 to 512).
+      {{32, 64, 128, 256, 384, 512, 1024, 2048},
+          {{768, 768}, {768, 3072}, {3072, 768}}},
+      // ibm-granite/granite-embedding-311m-multilingual-r2 (seq 32 to 2048).
+      {{32, 64, 128, 256, 384, 512, 1024, 2048},
+          {{768, 768}, {768, 1152}, {768, 2304}, {1152, 768}}},
+      // ibm-granite/granite-embedding-97m-multilingual-r2 (seq 32 to 2048).
+      {{32, 64, 128, 256, 384, 512, 1024, 2048},
+          {{384, 384}, {384, 1152}, {384, 1536}, {1536, 384}}},
+      // Matmuls with m and K of at most 32 and n = seq in EuroBERT-210m,
+      // granite-embedding-311m-multilingual-r2,
+      // granite-embedding-97m-multilingual-r2 and granite-4.0-350m.
+      {{32}, {{32, 64}, {32, 128}, {32, 256}, {32, 384}, {32, 512}, {32, 1024},
+                 {32, 2048}}},
+      // ibm-granite/granite-4.0-350m (seq 512 to 2048, and one row), and the
+      // last layer of onnxmodelzoo/resnet50-v1-12 (batch 1 to 8),
+      // A[1,2048] x B[2048,1000].
+      {{32, 512, 1024, 2048}, {{2048, 1024}}},
+      // ccf_lstm_dyn_tf2onnx_new (batch 7, seq 128 to 256).
+      {{896, 1344, 1792}, {{224, 64}}},
+  };
+  static const ShapeGroup qmm_groups[] = {
+      // ibm-granite/granite-4.0-350m with int8 weights (seq 512 to 2048, and
+      // one row), and its output layer over the 100352 tokens of the
+      // vocabulary, which takes one row.
+      {{32, 512, 1024, 2048}, {{1024, 256}, {1024, 1024}, {1024, 2048}}},
+      {{32}, {{1024, 100352}}},
+  };
+  static const ShapeGroup copy_groups[] = {
+      {{64, 256}, {{384, 384}, {384, 1536}, {1536, 384}, {1536, 1536}}}};
+  static const Param mm_params[] = {PARAM(mm_call_us), PARAM(mm_mac_us),
+      PARAM(mm_a_elem_us), PARAM(mm_b_elem_us), PARAM(mm_y_elem_us)};
   static const Param qmm_params[] = {PARAM(qmm_call_us), PARAM(qmm_mac_us),
       PARAM(qmm_b_elem_us), PARAM(qmm_a_elem_us)};
   static const Param copy_params[] = {PARAM(copy_a_kb_us), PARAM(copy_y_kb_us)};
@@ -687,13 +737,16 @@ static void calibrate_cost_model(int T, int iters, int warmup) {
   printf("zdnnx cost model calibration: %d iters, %d warmup, median us\n",
       iters, warmup);
   printf("\nfp16 matmul tiles on one zAIU\n");
-  int n = measure_grid(FIT_MATMUL, mm_grid, T, iters, warmup, times, s);
+  int n = measure_shapes(
+      FIT_MATMUL, mm_groups, LEN(mm_groups), T, iters, warmup, times, s);
   fit_cost_params(FIT_MATMUL, mm_params, LEN(mm_params), s, n, &fitted);
   printf("\nquantized matmul tiles, B in int8, on one zAIU\n");
-  n = measure_grid(FIT_QMATMUL, qmm_grid, T, iters, warmup, times, s);
+  n = measure_shapes(
+      FIT_QMATMUL, qmm_groups, LEN(qmm_groups), T, iters, warmup, times, s);
   fit_cost_params(FIT_QMATMUL, qmm_params, LEN(qmm_params), s, n, &fitted);
   printf("\ncopies of the A and Y tiles when M is split\n");
-  n = (T > 1) ? measure_grid(FIT_COPY, copy_grid, T, iters, warmup, times, s)
+  n = (T > 1) ? measure_shapes(FIT_COPY, copy_groups, LEN(copy_groups), T,
+                    iters, warmup, times, s)
               : 0;
   fit_cost_params(FIT_COPY, copy_params, LEN(copy_params), s, n, &fitted);
   printf("\nparallel regions without the work of the tiles\n");

@@ -30,43 +30,45 @@
 #include "zdnnx.h"
 #include "zdnnx_private.h"
 
-// Measured on z17 with one zAIU per chip. The fp16 tile terms are a fit on 14
-// shapes and the quantized ones on 20 shapes with K = 1024 and 2048 and M = 1
-// to 2048, measured on one zAIU. The region terms are a fit on regions of 2, 4
-// and 8 threads that run quantized matmul tiles of known cost: 2.4, 3.4 and
-// 5.2 us without the work.
+// Measured on z17 with one zAIU per chip, by BenchZdnnxScaling -k on the
+// matmuls of the models that om-benchmark runs, which the benchmark lists. The
+// modeled times are within about 15% of the measured times of the fp16 and
+// quantized tiles, and 10% of the copies. The region time differs between ops,
+// 2.8 to 3.5 us for fp16 tiles on 2 to 8 threads and 3.5 to 5.1 us for
+// quantized ones on 4 to 8 threads, so the region terms, which are fitted on
+// both, are up to 30% off.
 //
 // To measure them on another machine, or on z17 again after an update of zDNN
 // or of the firmware, build the benchmark in the onnx-mlir build directory of
 // an NNPA build with ZDNNX_WITH_OMP, and run it on an idle machine:
 //   cmake --build . --target BenchZdnnxScaling
-//   ./<Config>/bin/BenchZdnnxScaling -k -t 8
+//   ./<Config>/bin/BenchZdnnxScaling -k -t 8 -n 500 -w 20
 // The tile terms are measured on one zAIU, and the copy and region terms on
 // matmuls split over -t threads, one per zAIU, so -t should be the number of
 // zAIUs that models use; with -t 1 the copy and region terms keep their
-// current values. For each group of terms, the benchmark prints the measured
-// time of every sample with the times of the fitted and current terms and
-// their errors, then the fitted and current terms. It ends with a line
-// ZDNNX_COST_PARAMS=..., which can be set in the environment to try the fitted
-// terms on models before copying them into the initializer below. Keep the
-// current terms of a group if the fitted ones are negative or have larger
-// errors. On z17, the fp16 tile time grows in steps of 256 columns of n, which
-// the linear term in n does not follow, so its fit is up to 26% off; and the
-// region time differs between ops, 2.6 to 3.0 us for fp16 tiles and 2.9 to
-// 5.0 us for quantized ones on 2 to 8 threads, so the region fit, which
-// combines both, is up to 31% off.
+// current values. Each sample is the median of -n runs after -w warmup runs;
+// even with 500 runs, fixed costs such as qmm_call_us and region_us vary by
+// up to 30% between runs of the benchmark. For each group of terms, the
+// benchmark prints the measured time of every sample with the times of the
+// fitted and current terms and their errors, then the fitted and current
+// terms. It ends with a line ZDNNX_COST_PARAMS=..., which can be set in the
+// environment to try the fitted terms on models before copying them into the
+// initializer below. Keep the current terms of a group if the fitted ones are
+// negative or have larger errors.
 static zdnnx_cost_params cost_params = {
-    .mm_call_us = 3.2,
-    .mm_mac_us = 0.483e-6,
-    .mm_a_elem_us = 0.0287e-3,
-    .qmm_call_us = 1.04,
-    .qmm_mac_us = 0.283e-6,
-    .qmm_b_elem_us = 3.56e-6,
-    .qmm_a_elem_us = 2.03e-6,
-    .copy_a_kb_us = 0.05,
-    .copy_y_kb_us = 0.03,
-    .region_us = 1.6,
-    .region_thread_us = 0.45,
+    .mm_call_us = 1.14,
+    .mm_mac_us = 0.351e-6,
+    .mm_a_elem_us = 43.4e-6,
+    .mm_b_elem_us = 6.29e-6,
+    .mm_y_elem_us = 49.8e-6,
+    .qmm_call_us = 0.788,
+    .qmm_mac_us = 0.286e-6,
+    .qmm_b_elem_us = 5.81e-6,
+    .qmm_a_elem_us = 1.41e-6,
+    .copy_a_kb_us = 0.0498,
+    .copy_y_kb_us = 0.0274,
+    .region_us = 1.94,
+    .region_thread_us = 0.211,
 };
 
 #define COST_PARAM(f)                                                          \
@@ -75,7 +77,8 @@ static const struct {
   const char *name;
   size_t offset;
 } cost_param_fields[] = {COST_PARAM(mm_call_us), COST_PARAM(mm_mac_us),
-    COST_PARAM(mm_a_elem_us), COST_PARAM(qmm_call_us), COST_PARAM(qmm_mac_us),
+    COST_PARAM(mm_a_elem_us), COST_PARAM(mm_b_elem_us),
+    COST_PARAM(mm_y_elem_us), COST_PARAM(qmm_call_us), COST_PARAM(qmm_mac_us),
     COST_PARAM(qmm_b_elem_us), COST_PARAM(qmm_a_elem_us),
     COST_PARAM(copy_a_kb_us), COST_PARAM(copy_y_kb_us), COST_PARAM(region_us),
     COST_PARAM(region_thread_us)};
@@ -145,8 +148,10 @@ static double get_matmul_copy_cost(const zdnnx_cost_params *params, uint32_t m,
 double zdnnx_get_matmul_tile_cost(const zdnnx_cost_params *params, uint32_t m,
     uint32_t K, uint32_t n, bool split_m) {
   m = CEIL(m, AIU_STICKS_PER_PAGE) * AIU_STICKS_PER_PAGE;
+  uint32_t n64 = CEIL(n, AIU_2BYTE_CELLS_PER_STICK) * AIU_2BYTE_CELLS_PER_STICK;
   double t = params->mm_call_us + params->mm_mac_us * m * K * n +
-             params->mm_a_elem_us * m * K;
+             params->mm_a_elem_us * m * K + params->mm_b_elem_us * K * n64 +
+             params->mm_y_elem_us * m * n64;
   return t + get_matmul_copy_cost(params, m, K, n, split_m);
 }
 

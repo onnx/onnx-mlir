@@ -34,9 +34,10 @@
 // ZDNNX_COST_PARAMS=mm_call_us=3.2,region_us=1.6, where the names are those of
 // the fields below. Fields not in the list keep their defaults.
 typedef struct {
-  // fp16 tile: a fixed cost per call, and costs per multiply-add (m * K * n)
-  // and per element of A read (m * K).
-  double mm_call_us, mm_mac_us, mm_a_elem_us;
+  // fp16 tile: a fixed cost per call, and costs per multiply-add (m * K * n),
+  // per element of A read (m * K), per element of B read (K * n) and per
+  // element of Y written (m * n).
+  double mm_call_us, mm_mac_us, mm_a_elem_us, mm_b_elem_us, mm_y_elem_us;
   // Quantized tile, with B in int8: a fixed cost per call, and costs per
   // multiply-add, per element of B read (K * n) and per element of A read.
   double qmm_call_us, qmm_mac_us, qmm_b_elem_us, qmm_a_elem_us;
@@ -57,9 +58,11 @@ void zdnnx_print_cost_params(FILE *f, const zdnnx_cost_params *params);
 
 // Time in us of a matmul tile Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU, plus
 // the time that the CPU spends copying the A and Y tiles when M is split
-// (split_m). The zAIU processes A and Y in whole stick pages of 32 rows, so m
-// is rounded up to 32. On z17, the defaults are within 10% of the measured
-// times for most shapes.
+// (split_m). The zAIU processes A and Y in whole stick pages of 32 rows and
+// reads B and writes Y in sticks of 64 columns, so m is rounded up to 32, and
+// n to 64 for the reads of B and the writes of Y. On z17, the defaults are
+// within about 15% of the measured times of the matmuls of the models that
+// om-benchmark runs.
 double zdnnx_get_matmul_tile_cost(const zdnnx_cost_params *params, uint32_t m,
     uint32_t K, uint32_t n, bool split_m);
 
@@ -68,7 +71,8 @@ double zdnnx_get_matmul_tile_cost(const zdnnx_cost_params *params, uint32_t m,
 // tiles when M is split (split_m). The zAIU computes 128 int8 columns of B at a
 // time and reads B in sticks of 64 columns, so n is rounded up to 128 for the
 // multiply-adds and to 64 for the reads of B. On z17, the defaults are within
-// 7% of the measured times for most shapes with K = 1024 and 2048.
+// about 15% of the measured times of the quantized matmuls of the models that
+// om-benchmark runs.
 double zdnnx_get_quantized_matmul_tile_cost(const zdnnx_cost_params *params,
     uint32_t m, uint32_t K, uint32_t n, bool split_m);
 
