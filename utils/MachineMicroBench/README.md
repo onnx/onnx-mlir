@@ -10,7 +10,7 @@ These scripts measure, on the machine they run on, the numbers of a target's ent
 | `parallel.py fork` | the cost of entering a parallel region; which whole-buffer copies a parallel copy speeds up | its `ParallelTuning`: `forkCost`, `memcpyMinParallelBytes`, `memcpyChunkBytes` |
 | `parallel.py check` | the time of each parallel-plan site with and without the fork-cost test, and sequentially | (a check of the above) |
 
-A work unit is one simple instruction on the target, the throughput of a 128-bit vector add, measured by every run.
+A work unit is one simple instruction on the target, the throughput of a 128-bit vector add, measured by every run. `forkCost` is compared with prices, so both must be in the same unit: pass the unit `cost.py` prints to `fork --unit`. The unit assumes that the target's SIMD instructions, at the width onnx-mlir uses, issue at the rate of a 128-bit one; on a target with wider SIMD (e.g. AVX2, or wider still), check that assumption when calibrating it, as very wide vectors may not.
 
 Files: `models.py` generates the benchmark models as ONNX-dialect MLIR, from patterns of a few lines each (`python3 models.py` lists them); `kernels.c` measures in C the few numbers no model isolates (the work unit, a `memcpy` call, an empty parallel region, a chunked parallel copy); `common.py` has what the scripts share. Models are compiled, run and profiled with `RunONNXModel.py`, with random inputs: the benchmark times the code, onnx-mlir's tests check its results.
 
@@ -25,8 +25,8 @@ Files: `models.py` generates the benchmark models as ONNX-dialect MLIR, from pat
 On an idle machine, from any directory, e.g. the build directory: each run writes its logs and `summary.txt` into `--out` (default `results/<script>-<date>` under the current directory), and nothing next to the scripts. `--march` defaults to `native`; give it where onnx-mlir's LLVM does not know the CPU (e.g. `--march=apple-m4` on a newer Mac).
 
 ```bash
-python3 cost.py                        # a few minutes
-python3 parallel.py fork --threads 1,2,4,8
+python3 cost.py                        # a few minutes; prints the work unit
+python3 parallel.py fork --threads 1,2,4,8 --unit <ns from cost.py>
 # update kMachineTargets, rebuild onnx-mlir
 python3 parallel.py check [--maccel=NNPA]
 ```
@@ -38,6 +38,27 @@ python3 parallel.py check [--maccel=NNPA]
 **parallel.py check** compiles the site patterns (plus `abs` and `erf`) at S x 64 values, S = 4 to 1024, three ways from the same onnx-mlir: `on` (`--parallel=<n>`), `off` (also `--parallel-fork-cost-static=false`: a static region is placed by its trip counts only) and `seq` (no `-parallel`, on one core). It prints the time of each pattern in each build, with `*` where `on` and `off` place a region differently (`-opt-report=Parallel`). Good tuning makes `on` no slower than `off` at a `*`, and about as fast as `seq` or faster elsewhere. On z, pass `--maccel=NNPA`, as models are built; it adds the NNPA stick and unstick sites. The default thread count is `--expected-threads`; `--threads` sets others.
 
 The times come from `-profile-ir`, averaged by `make-report.py` (through `RunONNXModel.py --report`). The profile has a resolution of 1 us and adds a call before and after each node: at the smallest sizes, a node takes about as long as that call.
+
+## Filling in a target entry
+
+Each script ends its summary with what goes into the code: `fork` prints a whole `.parallel = {...}` block, each field commented with where its value comes from and, with a Debug build of onnx-mlir, the target's current value; `cost.py` prints the `case` lines of a price function, equal prices grouped. Both name the target `--march` selects (Debug builds only: it comes from `--debug-only=dialect_builder`), as does `check`; make sure it is the one being calibrated.
+
+| Field of the `kMachineTargets[]` entry | Value |
+|---|---|
+| `.workPerInstruction` | a price function: a copy of `z17WorkPerInstruction` with the cases `cost.py` prints. Ops it does not measure keep the copied values. If the measured prices are within a step of an existing function's, point to that one instead (z16 uses z17's). |
+| `.forkCost` | `fork --unit <cost.py's unit>`, at `expectedThreads`. Always in this machine's work units, even when the entry points to another target's price function. |
+| `.expectedThreads` | the thread count deployments usually run with; `--expected-threads` makes `fork` measure `forkCost` at it. |
+| `.memcpyMinParallelBytes`, `.memcpyChunkBytes` | `fork`. |
+| `.forkCostStatic` | `true` on a measured target (`false` only on `generic`, which is not). |
+| `.minParTripCountFloor`, `.minAmortWork`, `.maxForkCount` | not measured: 0, 32 and 2, as on every target. |
+
+A new target is three edits in `src/Dialect/Mlir/`: an entry in `kMachineTargets[]` (`MachineModel.hpp`); a line in `getMachineTargetIndex` (`MachineModel.cpp`) mapping its `-march` / `-mcpu` to the entry's name, which is how the entry is found; and its price function, if it has its own. Then rebuild onnx-mlir and run `parallel.py check`.
+
+Reading `check`, and what to change:
+
+- At a `*`, `on` is slower than `off`: `on` kept a region sequential that was worth one, so `forkCost` is too high, or the site underestimates its work.
+- At the first size where `on` goes parallel, `on` is clearly slower than `seq`: the region went parallel too early, so `forkCost` is too low, or the site overestimates its work.
+- Only one pattern is off: the work estimate of its site (its `WorkMix` in the lowering), not the target's values.
 
 ## Adding a pattern
 

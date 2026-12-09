@@ -105,6 +105,7 @@ def main():
         "\nstore (VL 1) is taken to cost what a vector one does"
     )
     lines.append(f"  {'pattern':8s} {'generic op':18s}  VL  units/instr  price")
+    prices = {"MemGop": price(mem), "CallGop": price(call_ns(k["memcpy_call"]) / unit)}
     for name in names:
         q = models.PATTERNS[name]
         if name not in times:
@@ -113,6 +114,22 @@ def main():
         vl, work = per_instruction(name)
         op = work - (q.loads + 1) * mem
         lines.append(f"  {name:8s} {q.gop:18s} {vl:3d} {op:12.1f} {price(op):6d}")
+        prices[q.gop] = price(op)
+    if "RemGop" in prices:  # The same integer divide.
+        prices["CeilDivGop"] = prices["FloorDivGop"] = prices["RemGop"]
+
+    # The cases of a price function (like z17WorkPerInstruction), equal prices
+    # grouped. ArithmeticGop is 1 by definition; ops not listed keep the values
+    # of the function copied.
+    lines.append(
+        f"\nprice function cases for {common.target(args.march, out)[0] or 'this target'}"
+        " (one price per op; MemGop: the vector load or store, also used for a"
+        " scalar one):"
+    )
+    prices["ArithmeticGop"] = 1
+    for value in sorted(set(prices.values()), reverse=True):
+        ops = sorted(g for g, v in prices.items() if v == value)
+        lines += [f"  case GenericOps::{g}:" for g in ops] + [f"    return {value};"]
     common.write_summary(out, lines)
 
 

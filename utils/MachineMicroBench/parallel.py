@@ -84,9 +84,12 @@ def fork(args, out, cpus):
     """Measure region entry and parallel copies; print the ParallelTuning."""
     exe = common.build_kernels(out)
     runs = {n: common.run_kernels(exe, n, cpus, out) for n in args.counts}
-    unit = runs[min(runs)]["unit"][0]
+    # The unit of cost.py's prices, when given, so that forkCost and the prices
+    # are in the same unit; else the one measured here.
+    unit = args.unit or runs[min(runs)]["unit"][0]
+    source = "--unit, from cost.py" if args.unit else "measured here"
     lines = [
-        f"work unit: one simple SIMD instruction = {unit:.4f} ns",
+        f"work unit: one simple SIMD instruction = {unit:.4f} ns ({source})",
         "",
         "  threads  region ns  forkCost",
     ]
@@ -101,20 +104,34 @@ def fork(args, out, cpus):
             lines += [f"\nwhole-buffer copy on {n} threads:"] + table
 
     t = min(runs, key=lambda n: abs(n - args.expected_threads))
-    fork_units = runs[t]["empty_region"][t] / unit
-    lines += [
-        f"\nParallelTuning at expectedThreads = {t}:",
-        f"  .forkCost = {int(float(f'{fork_units:.2g}'))},",
-        f"  .expectedThreads = {t},",
-    ]
+    ns = runs[t]["empty_region"][t]
     gate, chunk = gates.get(t, (None, None))
-    if gate:
-        lines += [
-            f"  .memcpyMinParallelBytes = {kib(gate)},",
-            f"  .memcpyChunkBytes = {kib(chunk)},",
-        ]
-    else:
-        lines.append("  (no copy size gains from a parallel copy)")
+    name, now = common.target(args.march, out)
+
+    def was(field):
+        """The target's current value of a field, when onnx-mlir gives it."""
+        return f" (now {now[field]})" if field in now else ""
+
+    # The whole entry, ready to paste: measured fields from this run, the
+    # others at the values every measured target uses.
+    entry = [
+        ("minParTripCountFloor", "0", "not measured: 0 on every target" + was("minParTripCountFloor")),
+        ("minAmortWork", "32", "not measured: 32 on every target" + was("minAmortWork")),
+        ("maxForkCount", "2", "not measured: 2 on every target" + was("maxForkCount")),
+        ("forkCost", str(int(float(f"{ns / unit:.2g}"))), f"measured: {ns:.0f} ns / {unit:.4f} ns" + was("forkCost")),
+        ("expectedThreads", str(t), "the deployments' usual thread count" + was("expectedThreads")),
+        ("forkCostStatic", "true", "true on a measured target" + was("fork-cost-static")),
+        ("memcpyMinParallelBytes", kib(gate) if gate else "64 << 20", "measured" if gate else "no size gained: keep it large"),
+        ("memcpyChunkBytes", kib(chunk) if chunk else "1 << 20", "measured" if chunk else "unused"),
+    ]  # fmt: skip
+    lines.append(
+        f"\nParallelTuning for {name or 'the target of -march=' + args.march}, at"
+        f" expectedThreads = {t} (forkCost is measured at that count):"
+    )
+    for i, (field, value, why) in enumerate(entry):
+        start = ".parallel = {" if i == 0 else "    "
+        end = "}," if i == len(entry) - 1 else ","
+        lines.append(f"    {start + '.' + field + ' = ' + value + end:50s} // {why}")
     common.write_summary(out, lines)
 
 
@@ -159,8 +176,9 @@ def check(args, out, cpus):
         return "-" if t is None else f"{t:.1f}"
 
     lines = [
+        common.describe_target(args.march, out),
         "us per pattern: off / on / seq; * where on and off place a region differently."
-        "\nGood: on is no slower than off at a *, and about seq or faster elsewhere."
+        "\nGood: on is no slower than off at a *, and about seq or faster elsewhere.",
     ]
     for n in counts:
         lines.append(
@@ -197,6 +215,12 @@ def main():
         type=int,
         default=4,
         help="Threads the target's decisions assume (ParallelTuning::expectedThreads; default 4).",
+    )
+    p.add_argument(
+        "--unit",
+        type=float,
+        help="fork: the work unit in ns, as cost.py prints it, so that forkCost is"
+        " in the unit of the prices (default: measured by fork itself).",
     )
     p.add_argument(
         "--op",

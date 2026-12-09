@@ -198,6 +198,33 @@ def run_model(model, input_values, run_dir, opts, n, cpu_list):
     return logs[0], logs[1]
 
 
+def target(march, out):
+    """The target -march selects, and its current parallel values, from onnx-mlir."""
+    # Returns (name, {field: value}), or (None, {}) for a build without
+    # --debug-only (Release without assertions), which cannot tell.
+    import models  # Here, not at the top: models.py does not need common.py.
+
+    model = os.path.join(out, "target.mlir")
+    with open(model, "w") as f:
+        f.write(models.build(["abs"], 1, 1)[0])
+    exe = os.path.join(onnx_mlir_home(), "bin", "onnx-mlir")
+    cmd = [exe, f"-march={march}", "--EmitONNXIR", "--debug-only=dialect_builder"]
+    r = subprocess.run(cmd + [model, "-o", model[:-5]], capture_output=True, text=True)
+    m = re.search(r"use machine model (\S+) .*?: (.*)", r.stdout + r.stderr)
+    if not m:
+        return None, {}
+    fields = dict(re.findall(r"(\S+) (\d+|on|off)(?:,|$)", m.group(2)))
+    return m.group(1), fields
+
+
+def describe_target(march, out):
+    """A line naming the target -march selects, for a summary."""
+    name, fields = target(march, out)
+    if not name:
+        return f"target of -march={march}: unknown (needs a Debug build of onnx-mlir)"
+    return f"target of -march={march}: {name} in kMachineTargets[]"
+
+
 def pattern_of(node):
     """The pattern of a node name, <pattern>_<copy>_<i> (fused: joined by '-')."""
     return re.sub(r"(_\d+)+$", "", node.split("-")[0])
