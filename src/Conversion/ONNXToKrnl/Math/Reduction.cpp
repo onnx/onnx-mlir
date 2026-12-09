@@ -4,7 +4,7 @@
 
 //===-------------- Reduction.cpp - Lowering Reduction Ops ----------------===//
 //
-// Copyright 2019-2024 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -436,10 +436,18 @@ bool emitFullSIMDReductionFor(ConversionPatternRewriter &rewriter, Location loc,
           canOverCompute, simdLoopStaticTripCount, simdOnly);
   // Test if loop trip count is long enough for a parallel execution.
   if (enableParallel) {
-    auto plan = KrnlParallelPlan::noLoopRefs(
-        /*first*/ 0, /*last excl*/ 1, /*cost*/ {32 * totVL});
-    if (plan.findParallelDim(op, "simd reduction to one element", {lb}, {ub}) ==
-        NO_PAR_FOUND)
+    // The bound is in SIMD iterations of totVL elements, the whole flattened
+    // input entered once, so the region must repay its fork cost: bodyCost is
+    // one SIMD iteration, the reduction ops over the span (accumulated in
+    // registers) and a vector load of the input.
+    auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
+        {.minTripCount = 32,
+            .bodyCost =
+                WorkMix()
+                    .addSimd(mix, elementType, totVL)
+                    .addSimd({{GenericOps::MemGop, 1}}, elementType, totVL)});
+    if (plan.findParallelDim(op, "simd reduction to one element", {lb}, {ub},
+            /*innermostStep=*/totVL) == NO_PAR_FOUND)
       enableParallel = false;
   }
   if (!enableParallel) {
@@ -697,6 +705,10 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
         create.krnlIE.getIntFromArrayAsLiterals(axesAttrs, rawAxesIE);
       }
     }
+    // An empty axes list reduces over all dimensions, as for missing axes,
+    // unless noop_with_empty_axes is set. Shape inference does the same.
+    if (!hasNoAxes && !dynamicAxes && rawAxesIE.empty() && !isNoop)
+      hasNoAxes = true;
 
     //////////////////////////////////////////////////////////////////////
     // Reduction over all dimensions to a scalar value.
@@ -1054,8 +1066,8 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
       SmallVector<IndexExpr, 4> lbs3(outRank, LitIE(0));
       SmallVector<IndexExpr, 4> ubs3;
       create.krnlIE.getShapeAsSymbols(alloc, ubs3);
-      auto plan = KrnlParallelPlan::noCollapse(
-          loop3Def, /*first*/ 0, /*last excl*/ 1, /*cost*/ {4});
+      auto plan = KrnlParallelPlan::noCollapse(loop3Def, /*first*/ 0,
+          /*last excl*/ 1, {.minTripCount = 4});
       if (enableParallel)
         plan.tryCreateParallel(
             create.krnl, op, "reduction scalar mean", lbs3, ubs3);
@@ -1180,8 +1192,8 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
     // Define loops for input dimensions, blocking the inner dim by VL
     ValueRange outLoopDef = create.krnl.defineLoops(flatOutRank);
     SmallVector<IndexExpr, 4> lbs(flatOutRank, LitIE(0));
-    auto plan = KrnlParallelPlan::noCollapse(
-        outLoopDef, /*first*/ 0, /*last excl*/ 1, /*cost*/ {128});
+    auto plan = KrnlParallelPlan::noCollapse(outLoopDef, /*first*/ 0,
+        /*last excl*/ 1, {.minTripCount = 128});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "reduction h-simd", lbs, flatOutDims);
@@ -1333,7 +1345,7 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
     SmallVector<IndexExpr, 4> lbs(flatOutRank, LitIE(0));
     // Innermost entry is a krnl.block result: can never collapse.
     auto plan = KrnlParallelPlan::noCollapse(optimizedOutLoopDef, /*first*/ 0,
-        /*last excl*/ flatOutRank, /*cost*/ {8 * VL});
+        /*last excl*/ flatOutRank, {.minTripCount = 8 * VL});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "reduction shuffle h-simd", lbs, flatOutDims);

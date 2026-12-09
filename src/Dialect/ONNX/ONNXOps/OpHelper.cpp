@@ -216,6 +216,13 @@ bool hasShapeAndRank(Operation *op) {
   return true;
 }
 
+/// Test if 'value' is a tensor with a static shape and no elements.
+bool isEmptyTensor(Value value) {
+  if (ShapedType shapedType = mlir::dyn_cast<ShapedType>(value.getType()))
+    return shapedType.hasStaticShape() && shapedType.getNumElements() == 0;
+  return false;
+}
+
 bool areInSameBlock(ArrayRef<Operation *> ops) {
   return llvm::all_of(ops,
       [&](Operation *op) { return op->getBlock() == ops.front()->getBlock(); });

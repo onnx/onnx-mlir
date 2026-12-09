@@ -1173,15 +1173,6 @@ public:
       return failure(); // pattern didn't apply and onnxResizeOp is unchanged
     }
   }
-
-private:
-  bool isEmptyTensor(Value input) const {
-    if (ShapedType shapedType = mlir::dyn_cast<ShapedType>(input.getType())) {
-      return shapedType.hasStaticShape() && shapedType.getNumElements() == 0;
-    } else {
-      return false;
-    }
-  }
 };
 
 // =============================================================================
