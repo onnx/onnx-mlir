@@ -11,12 +11,14 @@
 // Times zdnnx ops with the shapes of the hottest ZHigh ops of
 // ibm-granite/granite-embedding-97m-multilingual-r2 (batch 1, seq 512), once
 // per zAIU thread count, and checks that every thread count gives the same
-// output as the first one. Needs NNPA hardware.
+// output as the first one. With -k, instead measures the parameters of the
+// zdnnx cost model (cost_model.h) on this machine and prints them in the form
+// that the environment variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
 //
 // Usage: BenchZdnnxScaling [-t 1,8] [-n iters] [-w warmup] [-f name-filter]
 //                          [-m M,K,N[,B]] [-q M,K,N[,B]] [-o ops]
 //                          [-e M,N[,E2,E1]] [-s B,S,SK[,BM]]
-//                          [-c N,H,W,C,KH,KW,OC[,S[,P]]] [-r]
+//                          [-c N,H,W,C,KH,KW,OC[,S[,P]]] [-r] [-k]
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,6 +27,7 @@
 #include <omp.h>
 #include <sched.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,7 @@
 #include <time.h>
 
 #include "chip_binding.h"
+#include "cost_model.h"
 #include "omp_ops.h"
 #include "zdnn.h"
 #include "zdnnx.h"
@@ -381,6 +385,326 @@ static void scatter_inputs(Case *c, int num_threads) {
   }
 }
 
+// Median time in us of iters calls of case c on num_threads zAIU threads,
+// after warmup calls. With remote, rewrite the inputs from num_threads threads
+// before each call.
+static double time_case(Case *c, int num_threads, int iters, int warmup,
+    bool remote, double *times) {
+  zdnnx_set_num_zaiu_threads(num_threads);
+  for (int i = 0; i < warmup; ++i)
+    CHECK_ZDNN(run_case(c, num_threads));
+  for (int i = 0; i < iters; ++i) {
+    if (remote)
+      scatter_inputs(c, num_threads);
+    double t0 = now_us();
+    CHECK_ZDNN(run_case(c, num_threads));
+    times[i] = now_us() - t0;
+  }
+  qsort(times, iters, sizeof(double), cmp_double);
+  return times[iters / 2];
+}
+
+static void free_case(Case *c) {
+  for (int i = 0; i < c->num_tensors; ++i)
+    zdnn_free_ztensor_buffer(&c->t[i].zt);
+}
+
+// Calibration of the zdnnx cost model (-k). Consider a matmul
+// Y[M,N] = A[M,K] x B[K,N] + C[N], split into tiles that each compute
+// Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU. A sample is a measured time in
+// us: of a tile (m, K, n) on one zAIU, of the copies of the A and Y tiles of m
+// rows when M is split, or of the parallel region of a matmul op split into p
+// tiles, i.e. the time of the op beyond the time of one tile.
+typedef struct {
+  char shape[48];
+  uint32_t m, K, n, p;
+  double t;
+} Sample;
+
+typedef enum { FIT_MATMUL, FIT_QMATMUL, FIT_COPY, FIT_REGION } FitKind;
+
+// Modeled time of sample s with params. For FIT_COPY, params has nonzero copy
+// parameters only, so the tile cost is the cost of the copies.
+static double model_cost(
+    FitKind kind, const zdnnx_cost_params *params, const Sample *s) {
+  switch (kind) {
+  case FIT_MATMUL:
+    return zdnnx_get_matmul_tile_cost(params, s->m, s->K, s->n, false);
+  case FIT_QMATMUL:
+    return zdnnx_get_quantized_matmul_tile_cost(
+        params, s->m, s->K, s->n, false);
+  case FIT_COPY:
+    return zdnnx_get_matmul_tile_cost(params, s->m, s->K, s->n, true);
+  case FIT_REGION:
+    return zdnnx_get_region_cost(params, s->p);
+  }
+  return 0;
+}
+
+typedef struct {
+  const char *name;
+  size_t offset;
+} Param;
+#define PARAM(f)                                                               \
+  { #f, offsetof(zdnnx_cost_params, f) }
+#define LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
+#define MAX_FIT_PARAMS 4
+#define MAX_SAMPLES 64
+
+static double *param_ref(zdnnx_cost_params *params, const Param *p) {
+  return (double *)((char *)params + p->offset);
+}
+
+// Fit the parameters ps of the cost of kind to the samples, by least squares on
+// the errors relative to the measured times, and set them in fitted. Print the
+// samples with the fitted cost and the current cost of zdnnx, from its defaults
+// and ZDNNX_COST_PARAMS. The cost model is linear in its parameters: the cost
+// of a sample is the sum over the parameters of the parameter times a count,
+// and the count of parameter j is the cost with parameter j set to 1 and all
+// others to 0. With fewer samples than parameters, keep the current ones.
+static void fit_cost_params(FitKind kind, const Param *ps, int num_params,
+    const Sample *s, int num_samples, zdnnx_cost_params *fitted) {
+  if (num_samples < num_params) {
+    printf("  not enough samples, keeping the current parameters\n");
+    return;
+  }
+  zdnnx_cost_params current = *zdnnx_get_cost_params();
+  double count[MAX_SAMPLES][MAX_FIT_PARAMS], scale[MAX_FIT_PARAMS] = {0};
+  for (int j = 0; j < num_params; ++j) {
+    zdnnx_cost_params unit = {0};
+    *param_ref(&unit, &ps[j]) = 1;
+    for (int i = 0; i < num_samples; ++i) {
+      count[i][j] = model_cost(kind, &unit, &s[i]);
+      scale[j] = fmax(scale[j], count[i][j] / s[i].t);
+    }
+  }
+  // Normal equations of count[i] / t[i] . x = 1 for all samples i, on columns
+  // scaled to a maximum of 1 to keep them well conditioned, solved by
+  // Gauss-Jordan elimination with partial pivoting.
+  double g[MAX_FIT_PARAMS][MAX_FIT_PARAMS + 1] = {{0}};
+  for (int i = 0; i < num_samples; ++i)
+    for (int j = 0; j < num_params; ++j) {
+      double aj = count[i][j] / s[i].t / scale[j];
+      for (int k = 0; k < num_params; ++k)
+        g[j][k] += aj * count[i][k] / s[i].t / scale[k];
+      g[j][num_params] += aj;
+    }
+  for (int j = 0; j < num_params; ++j) {
+    int piv = j;
+    for (int r = j + 1; r < num_params; ++r)
+      if (fabs(g[r][j]) > fabs(g[piv][j]))
+        piv = r;
+    for (int c = 0; c <= num_params; ++c) {
+      double tmp = g[j][c];
+      g[j][c] = g[piv][c];
+      g[piv][c] = tmp;
+    }
+    for (int r = 0; r < num_params; ++r) {
+      double f = g[r][j] / g[j][j];
+      for (int c = j; r != j && c <= num_params; ++c)
+        g[r][c] -= f * g[j][c];
+    }
+  }
+  double x[MAX_FIT_PARAMS];
+  for (int j = 0; j < num_params; ++j)
+    x[j] = g[j][num_params] / g[j][j] / scale[j];
+
+  printf("  %-34s %9s %19s %19s\n", "sample", "measured", "fitted", "current");
+  double max_fitted = 0, max_current = 0;
+  for (int i = 0; i < num_samples; ++i) {
+    double f = 0, c = 0;
+    for (int j = 0; j < num_params; ++j) {
+      f += x[j] * count[i][j];
+      c += *param_ref(&current, &ps[j]) * count[i][j];
+    }
+    double ef = 100 * (f / s[i].t - 1), ec = 100 * (c / s[i].t - 1);
+    max_fitted = fmax(max_fitted, fabs(ef));
+    max_current = fmax(max_current, fabs(ec));
+    printf("  %-34s %9.1f %9.1f (%+5.1f%%) %9.1f (%+5.1f%%)\n", s[i].shape,
+        s[i].t, f, ef, c, ec);
+  }
+  printf(
+      "  max error: fitted %.1f%%, current %.1f%%\n", max_fitted, max_current);
+  for (int j = 0; j < num_params; ++j) {
+    printf("  %s: fitted %.3g, current %.3g%s\n", ps[j].name, x[j],
+        *param_ref(&current, &ps[j]),
+        (x[j] < 0) ? " (negative: the samples do not determine it)" : "");
+    *param_ref(fitted, &ps[j]) = x[j];
+  }
+}
+
+// Median over the calls of the mean over the threads of the time in us that a
+// tile spends outside its zAIU call when M is split, as in zdnnx_matmul_op.
+// c is A[T * m, K] x B[K, N], split into T tiles of m rows, one per thread.
+// Before each call, the inputs are rewritten from the T threads, as if they
+// were the output of a previous op on T zAIUs.
+static double time_tile_copies(
+    Case *c, int T, uint32_t m, int iters, int warmup, double *times) {
+  Tensor *t = c->t;
+  zdnnx_split_info si_a, si_b, si_c, si_y;
+  zdnnx_prepare_split_info(&si_a, &t[0].zt, 0, 0, m, 0, "A");
+  zdnnx_prepare_split_info(&si_b, &t[1].zt, 0, 0, 0, 0, "B");
+  zdnnx_prepare_split_info(&si_c, &t[2].zt, 0, 0, 0, 0, "C");
+  zdnnx_prepare_split_info(&si_y, &t[3].zt, 0, 0, m, 0, "Y");
+  int master_chip = zdnnx_get_master_chip();
+  double *outside = malloc(T * sizeof(double));
+  for (int it = -warmup; it < iters; ++it) {
+    scatter_inputs(c, T);
+#pragma omp parallel for num_threads(T)
+    for (int i = 0; i < T; ++i) {
+      zdnnx_bind_zaiu_thread(master_chip);
+      double t0 = now_us();
+      zdnnx_tile ta, tb, tc, ty;
+      zdnnx_set_tile(&si_a, &ta, NULL, 0, 0, i, 0);
+      zdnnx_set_tile(&si_b, &tb, NULL, 0, 0, 0, 0);
+      zdnnx_set_tile(&si_c, &tc, NULL, 0, 0, 0, 0);
+      zdnnx_set_tile(&si_y, &ty, NULL, 0, 0, i, 0);
+      zdnnx_copy_data_to_tile(&ta);
+      zdnnx_copy_data_to_tile(&tb);
+      zdnnx_copy_data_to_tile(&tc);
+      double t1 = now_us();
+      CHECK_ZDNN(zdnnx_matmul_op(
+          &ta.data, &tb.data, &tc.data, MATMUL_OP_ADDITION, &ty.data));
+      double t2 = now_us();
+      zdnnx_copy_data_to_full(&ty);
+      zdnnx_free_tile_buffer(&ta);
+      zdnnx_free_tile_buffer(&tb);
+      zdnnx_free_tile_buffer(&tc);
+      zdnnx_free_tile_buffer(&ty);
+      outside[i] = (t1 - t0) + (now_us() - t2);
+    }
+    double sum = 0;
+    for (int i = 0; i < T; ++i)
+      sum += outside[i];
+    if (it >= 0)
+      times[it] = sum / T;
+  }
+  free(outside);
+  qsort(times, iters, sizeof(double), cmp_double);
+  return times[iters / 2];
+}
+
+// Measure the samples of kind for all m, K and n of the grid, lists ended by
+// 0: tiles A[m,K] x B[K,n] on one zAIU, or the copies of T tiles of m rows of
+// A[T * m, K] x B[K,n] on T threads.
+static int measure_grid(FitKind kind, const uint32_t grid[3][5], int T,
+    int iters, int warmup, double *times, Sample *s) {
+  int num = 0;
+  for (int a = 0; a < 5 && grid[0][a]; ++a)
+    for (int b = 0; b < 5 && grid[1][b]; ++b)
+      for (int d = 0; d < 5 && grid[2][d]; ++d) {
+        uint32_t m = grid[0][a], K = grid[1][b], n = grid[2][d];
+        Sample *x = &s[num++];
+        *x = (Sample){.m = m, .K = K, .n = n};
+        Case c = {0};
+        if (kind == FIT_COPY) {
+          make_matmul(&c, 1, T * m, K, n);
+          x->t = time_tile_copies(&c, T, m, iters, warmup, times);
+          snprintf(x->shape, sizeof(x->shape), "%d tiles A[%u,%u] x B[%u,%u]",
+              T, m, K, K, n);
+        } else {
+          if (kind == FIT_QMATMUL)
+            make_qmatmul(&c, 1, m, K, n);
+          else
+            make_matmul(&c, 1, m, K, n);
+          x->t = time_case(&c, 1, iters, warmup, false, times);
+          snprintf(
+              x->shape, sizeof(x->shape), "A[%u,%u] x B[%u,%u]", m, K, K, n);
+        }
+        free_case(&c);
+      }
+  return num;
+}
+
+// Measure the cost of the parallel region of zdnnx_matmul_op, or of
+// zdnnx_quantized_matmul_op if quantized, on T threads, each bound to its own
+// zAIU, when p of them run a tile, for p = 2 to T: the time of
+// A[1,K] x B[K,p*w] on T threads, which the cost model splits into p tiles of
+// w columns, minus the time of one such tile on one zAIU. This includes the
+// work of the op to split the matmul, and any slowdown of the tiles when p
+// zAIUs run at the same time. Skip the p for which the cost model chooses
+// another split. The fp16 tiles are A[1,4096] x B[4096,64]; the quantized ones
+// A[1,2048] x B[2048,128], as the zAIU computes 128 int8 columns at a time.
+static int measure_regions(
+    bool quantized, int T, int iters, int warmup, double *times, Sample *s) {
+  const uint32_t K = quantized ? 2048 : 4096, w = quantized ? 128 : 64;
+  zdnnx_matmul_tile_cost_fn cost = quantized
+                                       ? zdnnx_get_quantized_matmul_tile_cost
+                                       : zdnnx_get_matmul_tile_cost;
+  Case tile = {0};
+  if (quantized)
+    make_qmatmul(&tile, 1, 1, K, w);
+  else
+    make_matmul(&tile, 1, 1, K, w);
+  double single = time_case(&tile, 1, iters, warmup, false, times);
+  free_case(&tile);
+  int num = 0;
+  for (int p = 2; p <= T; ++p) {
+    uint32_t ts_e2, ts_e1;
+    zdnnx_choose_matmul_tile_sizes(
+        1, 1, K, p * w, T, cost, true, 64, &ts_e2, &ts_e1);
+    if (ts_e2 || ts_e1 != w) {
+      printf("  skipping %s %d of %d threads busy: not split into %d tiles\n",
+          quantized ? "int8 B," : "fp16,", p, T, p);
+      continue;
+    }
+    Case c = {0};
+    if (quantized)
+      make_qmatmul(&c, 1, 1, K, p * w);
+    else
+      make_matmul(&c, 1, 1, K, p * w);
+    Sample *x = &s[num++];
+    *x = (Sample){
+        .p = p, .t = time_case(&c, T, iters, warmup, false, times) - single};
+    snprintf(x->shape, sizeof(x->shape), "%s %d of %d threads busy",
+        quantized ? "int8 B," : "fp16,", p, T);
+    free_case(&c);
+  }
+  return num;
+}
+
+// Measure the parameters of the zdnnx cost model on this machine and print them
+// as ZDNNX_COST_PARAMS: fit the tile parameters on tiles on one zAIU, and the
+// copy and region parameters on matmuls split over T threads. The model has
+// one region cost for both matmul ops, so it is fitted on the regions of both.
+// With T = 1, the copy and region parameters keep their current values.
+static void calibrate_cost_model(int T, int iters, int warmup) {
+  static const uint32_t mm_grid[3][5] = {
+      {1, 128, 512}, {256, 1024, 2048}, {64, 256, 1024, 2048}};
+  static const uint32_t qmm_grid[3][5] = {
+      {1, 256, 2048}, {1024, 2048}, {64, 128, 1024, 4096}};
+  static const uint32_t copy_grid[3][5] = {{64, 256}, {384, 1536}, {384, 1536}};
+  static const Param mm_params[] = {
+      PARAM(mm_call_us), PARAM(mm_mac_us), PARAM(mm_a_elem_us)};
+  static const Param qmm_params[] = {PARAM(qmm_call_us), PARAM(qmm_mac_us),
+      PARAM(qmm_b_elem_us), PARAM(qmm_a_elem_us)};
+  static const Param copy_params[] = {PARAM(copy_a_kb_us), PARAM(copy_y_kb_us)};
+  static const Param region_params[] = {
+      PARAM(region_us), PARAM(region_thread_us)};
+  double *times = malloc(iters * sizeof(double));
+  Sample s[MAX_SAMPLES];
+  zdnnx_cost_params fitted = *zdnnx_get_cost_params();
+  printf("zdnnx cost model calibration: %d iters, %d warmup, median us\n",
+      iters, warmup);
+  printf("\nfp16 matmul tiles on one zAIU\n");
+  int n = measure_grid(FIT_MATMUL, mm_grid, T, iters, warmup, times, s);
+  fit_cost_params(FIT_MATMUL, mm_params, LEN(mm_params), s, n, &fitted);
+  printf("\nquantized matmul tiles, B in int8, on one zAIU\n");
+  n = measure_grid(FIT_QMATMUL, qmm_grid, T, iters, warmup, times, s);
+  fit_cost_params(FIT_QMATMUL, qmm_params, LEN(qmm_params), s, n, &fitted);
+  printf("\ncopies of the A and Y tiles when M is split\n");
+  n = (T > 1) ? measure_grid(FIT_COPY, copy_grid, T, iters, warmup, times, s)
+              : 0;
+  fit_cost_params(FIT_COPY, copy_params, LEN(copy_params), s, n, &fitted);
+  printf("\nparallel regions without the work of the tiles\n");
+  n = measure_regions(false, T, iters, warmup, times, s);
+  n += measure_regions(true, T, iters, warmup, times, s + n);
+  fit_cost_params(FIT_REGION, region_params, LEN(region_params), s, n, &fitted);
+  printf("\nZDNNX_COST_PARAMS=");
+  zdnnx_print_cost_params(stdout, &fitted);
+  free(times);
+}
+
 static Case cases[MAX_CASES];
 static int num_cases = 0;
 
@@ -398,7 +722,7 @@ static void usage(const char *prog) {
   fprintf(stderr,
       "usage: %s [-t 1,8] [-n iters] [-w warmup] [-f filter]\n"
       "         [-m M,K,N[,B]] [-q M,K,N[,B]] [-o ops] [-e M,N[,E2,E1]]\n"
-      "         [-s B,S,SK[,BM]] [-c N,H,W,C,KH,KW,OC[,S[,P]]] [-r]\n"
+      "         [-s B,S,SK[,BM]] [-c N,H,W,C,KH,KW,OC[,S[,P]]] [-r] [-k]\n"
       "  -m: add a matmul case [B,M,K]x[K,N], B defaults to 1\n"
       "  -q: add a quantized matmul case [B,M,K]x[K,N] (int8 weights)\n"
       "  -o: ops of the next -e cases, from add,mul,sigmoid,gelu,invsqrt,\n"
@@ -409,6 +733,9 @@ static void usage(const char *prog) {
       "      (default 1), padding P 1 SAME (default) or 0 VALID\n"
       "  -r: before each call, rewrite the inputs from as many threads as "
       "the call uses\n"
+      "  -k: measure the parameters of the zdnnx cost model on this machine,\n"
+      "      the copies and regions with the largest -t thread count, and\n"
+      "      print them as ZDNNX_COST_PARAMS\n"
       "  The cases of -m, -q, -e, -s and -c are named c_<op>, they can be\n"
       "  given more than once.\n",
       prog);
@@ -450,7 +777,7 @@ int main(int argc, char **argv) {
   int iters = 50, warmup = 5;
   const char *filter = NULL;
   const char *ops = "add,sigmoid";
-  bool remote = false;
+  bool remote = false, calibrate = false;
 
   zdnnx_init();
   if (!zdnn_is_nnpa_installed()) {
@@ -489,6 +816,10 @@ int main(int argc, char **argv) {
     bool has_arg = i + 1 < argc;
     if (!strcmp(argv[i], "-r")) {
       remote = true;
+      continue;
+    }
+    if (!strcmp(argv[i], "-k")) {
+      calibrate = true;
       continue;
     }
     if (!has_arg)
@@ -554,6 +885,17 @@ int main(int argc, char **argv) {
     }
   }
 
+  int max_threads = 1;
+  for (int k = 0; k < num_counts; ++k)
+    if (thread_counts[k] > max_threads)
+      max_threads = thread_counts[k];
+  if (calibrate) {
+    calibrate_cost_model(max_threads, iters, warmup);
+    for (int ci = 0; ci < num_cases; ++ci)
+      free_case(&cases[ci]);
+    return 0;
+  }
+
   printf("zdnnx scaling benchmark: %d iters, %d warmup, median us/call\n",
       iters, warmup);
   printf("%-12s", "op");
@@ -563,10 +905,6 @@ int main(int argc, char **argv) {
     printf("  x(%dT)", thread_counts[k]);
   printf("  check  shape\n");
 
-  int max_threads = 1;
-  for (int k = 0; k < num_counts; ++k)
-    if (thread_counts[k] > max_threads)
-      max_threads = thread_counts[k];
   double *times = malloc(iters * sizeof(double));
   int failures = 0;
   for (int ci = 0; ci < num_cases; ++ci) {
@@ -579,18 +917,7 @@ int main(int argc, char **argv) {
     double med[MAX_THREAD_COUNTS];
     float max_err = 0;
     for (int k = 0; k < num_counts; ++k) {
-      zdnnx_set_num_zaiu_threads(thread_counts[k]);
-      for (int i = 0; i < warmup; ++i)
-        CHECK_ZDNN(run_case(c, thread_counts[k]));
-      for (int i = 0; i < iters; ++i) {
-        if (remote)
-          scatter_inputs(c, thread_counts[k]);
-        double t0 = now_us();
-        CHECK_ZDNN(run_case(c, thread_counts[k]));
-        times[i] = now_us() - t0;
-      }
-      qsort(times, iters, sizeof(double), cmp_double);
-      med[k] = times[iters / 2];
+      med[k] = time_case(c, thread_counts[k], iters, warmup, remote, times);
       // zdnnx_sdpa_3d and the conv2d batch views do not mark the output as
       // transformed.
       out->zt.is_transformed = true;
@@ -618,7 +945,6 @@ int main(int argc, char **argv) {
   // After the runs, as zdnnx binds its threads in its first regions.
   print_placement(max_threads);
   for (int ci = 0; ci < num_cases; ++ci)
-    for (int i = 0; i < cases[ci].num_tensors; ++i)
-      zdnn_free_ztensor_buffer(&cases[ci].t[i].zt);
+    free_case(&cases[ci]);
   return failures ? 1 : 0;
 }

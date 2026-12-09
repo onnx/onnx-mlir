@@ -20,17 +20,19 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 // Parameters of the cost model, in us per unit of the term that they multiply.
 // Consider a matmul Y[M,N] = A[M,K] x B[K,N] + C[N], split into tiles that each
 // compute Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU. The time of a tile is a
 // sum of terms, each a parameter times a count such as the number of
 // multiply-adds m * K * n, so the parameters can be fitted by linear least
-// squares on measured times. The defaults were measured on z17. The
-// environment variable ZDNNX_COST_PARAMS overrides them with a comma separated
-// list of name=value, such as ZDNNX_COST_PARAMS=mm_call_us=3.2,region_us=1.6,
-// where the names are those of the fields below. Fields not in the list keep
-// their defaults.
+// squares on measured times. The defaults were measured on z17.
+// BenchZdnnxScaling -k measures them on the current machine and prints them in
+// the form that the environment variable ZDNNX_COST_PARAMS takes: a comma
+// separated list of name=value, such as
+// ZDNNX_COST_PARAMS=mm_call_us=3.2,region_us=1.6, where the names are those of
+// the fields below. Fields not in the list keep their defaults.
 typedef struct {
   // fp16 tile: a fixed cost per call, and costs per multiply-add (m * K * n)
   // and per element of A read (m * K).
@@ -49,6 +51,9 @@ typedef struct {
 
 // Return the z17 defaults, overridden by ZDNNX_COST_PARAMS.
 const zdnnx_cost_params *zdnnx_get_cost_params(void);
+
+// Print params to f in the form that ZDNNX_COST_PARAMS takes.
+void zdnnx_print_cost_params(FILE *f, const zdnnx_cost_params *params);
 
 // Time in us of a matmul tile Y[m,n] = A[m,K] x B[K,n] + C[n] on one zAIU, plus
 // the time that the CPU spends copying the A and Y tiles when M is split
