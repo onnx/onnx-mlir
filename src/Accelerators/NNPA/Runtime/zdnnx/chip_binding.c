@@ -65,6 +65,18 @@ static bool read_cpu_list(const char *path, cpu_set_t *set) {
   return n > 0;
 }
 
+static bool read_package_cpu_list(int cpu, cpu_set_t *set) {
+  const char *files[] = {"package_cpus_list", "core_siblings_list"};
+  char path[96];
+  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+    snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology/%s",
+        cpu, files[i]);
+    if (read_cpu_list(path, set))
+      return true;
+  }
+  return false;
+}
+
 // Find the chips that zAIU threads are bound to, from the CPUs that the
 // calling thread may run on. A chip is a package in sysfs: package_cpus_list
 // (Linux 5.3 and later) or core_siblings_list (older kernels, e.g. RHEL 8).
@@ -74,7 +86,7 @@ static bool read_cpu_list(const char *path, cpu_set_t *set) {
 static void zdnnx_init_chips() {
   const char *user_bind[] = {
       "OMP_PLACES", "OMP_PROC_BIND", "GOMP_CPU_AFFINITY", "KMP_AFFINITY"};
-  for (int i = 0; i < 4; ++i)
+  for (size_t i = 0; i < sizeof(user_bind) / sizeof(user_bind[0]); ++i)
     if (getenv(user_bind[i]))
       return;
   cpu_set_t allowed;
@@ -85,16 +97,9 @@ static void zdnnx_init_chips() {
   for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
     if (!CPU_ISSET(cpu, &allowed) || zdnnx_cpu_chip[cpu] >= 0)
       continue;
-    char path[96];
     cpu_set_t package;
-    snprintf(path, sizeof(path),
-        "/sys/devices/system/cpu/cpu%d/topology/package_cpus_list", cpu);
-    if (!read_cpu_list(path, &package)) {
-      snprintf(path, sizeof(path),
-          "/sys/devices/system/cpu/cpu%d/topology/core_siblings_list", cpu);
-      if (!read_cpu_list(path, &package))
-        return;
-    }
+    if (!read_package_cpu_list(cpu, &package))
+      return;
     if (n == ZDNNX_MAX_CHIPS || !CPU_ISSET(cpu, &package))
       return;
     if (CPU_COUNT(&package) > max_package_cpus)
