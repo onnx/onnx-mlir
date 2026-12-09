@@ -128,11 +128,17 @@ def build_kernels(out):
         fail(f"need a C compiler ($CC, clang or gcc) and {lib}")
     exe, log = os.path.join(out, "kernels"), os.path.join(out, "kernels.build.log")
     src = os.path.join(HERE, "kernels.c")
+    # For this machine's SIMD: without it, IBM Z compilers default to an arch
+    # without vector registers, and the work unit comes out ~50x too slow.
+    # Apple clang's default CPU already has Neon.
+    native = {"s390x": ["-march=native"], "x86_64": ["-march=native"]}.get(
+        platform.machine(), [] if platform.system() == "Darwin" else ["-mcpu=native"]
+    )
     # Compiled with OpenMP, linked without it: libompruntime is the runtime (it
     # also has the GOMP_* entry points of gcc's code). Apple clang accepts
     # OpenMP only through -Xclang.
     for omp in (["-fopenmp"], ["-Xclang", "-fopenmp"]):
-        if run([cc, "-O2", *omp, "-c", src, "-o", exe + ".o"], log):
+        if run([cc, "-O2", *native, *omp, "-c", src, "-o", exe + ".o"], log):
             break
     else:
         fail(f"cannot compile kernels.c, see {log}")
