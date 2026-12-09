@@ -100,6 +100,7 @@ int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
 int64_t parallelForkCost;                              // common for both
 int64_t parallelForkCostStatic = -1;                   // common for both
+bool disableGemmSmallN;                                // common for both
 int64_t parallelExpectedThreads = -1;                  // onnx-mlir only;
                                                        // set by --parallel=<N>
 bool disableSimdOption;                                // onnx-mlir only
@@ -875,6 +876,14 @@ static llvm::cl::opt<bool> parallelForkCostStaticOpt(
         "Default: true for z16, z17 and apple-m*, false for other targets."),
     llvm::cl::callback(
         [](const bool &on) { parallelForkCostStatic = on ? 1 : 0; }),
+    llvm::cl::cat(OnnxMlirCommonOptions));
+
+static llvm::cl::opt<bool, true> disableGemmSmallNOpt("disable-gemm-small-n",
+    llvm::cl::desc(
+        "Disable the small-N Gemm kernel (Gemm with a small static N, the\n"
+        "number of output columns, and a static K); use the generic tiled\n"
+        "kernel instead (default=false)."),
+    llvm::cl::location(disableGemmSmallN), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
 static llvm::cl::opt<bool, true> disableSimdOptionOpt("disable-simd",
