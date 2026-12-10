@@ -1384,16 +1384,13 @@ void setTargetCPU(const std::string &cpu) {
 
 void clearTargetCPU() { mcpu.clear(); }
 
-// The highest IBM Z level the LLVM onnx-mlir builds against
-// (utils/clone-mlir.sh) knows: arch15 (z17). A newer --march is given to the
-// LLVM tools as this level. Raise it when an LLVM upgrade adds a newer one.
-#define MAX_LLVM_Z_ARCH_LEVEL 15
-// TODO: z17 code generation (arch15) is used only with --test-compiler-opt;
-// otherwise z17 is compiled as arch14 (z16). Measured slower than arch14 on
-// z17 (granite-embedding-97m-r2, 2026-12-08: CPU +4%, from
-// unstick-split-heads +13%, Where +26%, mul-add-stick +9%). Revisit with a
-// newer LLVM.
-#define DEFAULT_MAX_LLVM_Z_ARCH_LEVEL 14
+// Highest IBM Z architecture level passed to the LLVM tools. Any newer --march
+// is lowered to this level.
+// TODO: LLVM already supports arch15 (z17), but we cap at arch14 (z16) because
+// arch15 code ran slower on z17. On granite-embedding-97m-r2 (2026-12-08), CPU
+// time was 4% higher, with unstick-split-heads +13%, Where +26%, and
+// mul-add-stick +9%. Revisit with a newer LLVM.
+#define MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
   // With cpu only, return the mcpu value; without it, prepend with "--mcpu=".
@@ -1407,9 +1404,7 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1) {
       // Cap at the max supported LLVM level.
-      int64_t maxLevel = debugTestCompilerOpt ? MAX_LLVM_Z_ARCH_LEVEL
-                                              : DEFAULT_MAX_LLVM_Z_ARCH_LEVEL;
-      zArchNum = std::min(zArchNum, maxLevel);
+      zArchNum = std::min<int64_t>(zArchNum, MAX_LLVM_Z_ARCH_LEVEL);
       return str.append("arch" + std::to_string(zArchNum));
     }
     // Pass the x86 CPU given by --march (e.g. "znver3"), unless --mcpu is set.
