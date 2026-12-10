@@ -22,7 +22,7 @@
 #include "src/Builder/ModelInputShaper.hpp"
 #include "src/Compiler/OptionUtils.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 using namespace mlir;
 
@@ -337,7 +337,7 @@ void populateONNXToKrnlConversionPattern(RewritePatternSet &patterns,
   populateLoweringONNXCol2ImOpPattern(patterns, typeConverter, ctx, enableParallel);
   populateLoweringONNXDepthToSpaceOpPattern(patterns, typeConverter, ctx);
   populateLoweringONNXScatterElementsOpPattern(patterns, typeConverter, ctx, enableParallel, enableCollapse);
-  populateLoweringONNXScatterNDOpPattern(patterns, typeConverter, ctx, enableParallel, enableCollapse);
+  populateLoweringONNXScatterNDOpPattern(patterns, typeConverter, ctx, enableSIMD, enableParallel, enableCollapse);
   populateLoweringONNXTensorScatterOpPattern(patterns, typeConverter, ctx, enableParallel);
   populateLoweringONNXSpaceToDepthOpPattern(patterns, typeConverter, ctx);
   populateLoweringONNXShapeOpPattern(patterns, typeConverter, ctx);
@@ -599,7 +599,7 @@ void configureOnnxToKrnlLoweringPass(bool reportOnParallel,
   if (reportOnSimd) {
     if (!simdIsEnabled) {
       OnnxToKrnlLoweringConfiguration::defaultSimdComment = "simd is disabled";
-    } else if (!VectorMachineSupport::hasSimd()) {
+    } else if (!MachineModel::simd().isSupported()) {
       OnnxToKrnlLoweringConfiguration::defaultSimdComment =
           "cpu with unspecified simd ISA";
     }

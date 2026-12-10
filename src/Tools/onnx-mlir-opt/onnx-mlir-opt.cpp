@@ -66,57 +66,23 @@ void scanAndSetOptLevel(int argc, char **argv) {
 
 void scanAndSetMCPU(int argc, char **argv) {
   // Scan for (deprecated) --mcpu and add them to the mcpu option.
-  for (int i = argc - 1; i > 0; --i) {
-    std::string currStr(argv[i]);
-    if (currStr.find("--mcpu=") == 0) {
-      std::string cpuKind(&argv[i][7]); // Get the string starting 7 chars down.
-      setTargetCPU(cpuKind);
-      break;
-    }
-    if (currStr.find("-mcpu=") == 0) {
-      std::string cpuKind(&argv[i][6]); // Get the string starting 6 chars down.
-      setTargetCPU(cpuKind);
-      break;
-    }
-  }
+  std::string cpuKind = scanOptionValue(argc, argv, "mcpu");
+  if (!cpuKind.empty())
+    setTargetCPU(cpuKind);
 }
 
 void scanAndSetMArch(int argc, char **argv) {
   // Scan --march and add them to the march option.
-  for (int i = argc - 1; i > 0; --i) {
-    std::string currStr(argv[i]);
-    if (currStr.find("--march=") == 0) {
-      std::string archKind(
-          &argv[i][8]); // Get the string starting 8 chars down.
-      setTargetArch(archKind);
-      break;
-    }
-    if (currStr.find("-march=") == 0) {
-      std::string archKind(
-          &argv[i][7]); // Get the string starting 7 chars down.
-      setTargetArch(archKind);
-      break;
-    }
-  }
+  std::string archKind = scanOptionValue(argc, argv, "march");
+  if (!archKind.empty())
+    setTargetArch(archKind);
 }
 
 void scanAndSetMAccel(int argc, char **argv) {
   // Scan accelerators and add them to the maccel option.
-  for (int i = argc - 1; i > 0; --i) {
-    std::string currStr(argv[i]);
-    if (currStr.find("--maccel=") == 0) {
-      std::string accelKind(
-          &argv[i][9]); // Get the string starting 9 chars down.
-      setTargetAccel(accelKind);
-      break;
-    }
-    if (currStr.find("-maccel=") == 0) {
-      std::string accelKind(
-          &argv[i][8]); // Get the string starting 8 chars down.
-      setTargetAccel(accelKind);
-      break;
-    }
-  }
+  std::string accelKind = scanOptionValue(argc, argv, "maccel");
+  if (!accelKind.empty())
+    setTargetAccel(accelKind);
 }
 
 int main(int argc, char **argv) {

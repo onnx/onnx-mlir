@@ -2,6 +2,9 @@ name: GitHub Action MacOS amd64
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-15-intel

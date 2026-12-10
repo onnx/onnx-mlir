@@ -705,6 +705,10 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
         create.krnlIE.getIntFromArrayAsLiterals(axesAttrs, rawAxesIE);
       }
     }
+    // An empty axes list reduces over all dimensions, as for missing axes,
+    // unless noop_with_empty_axes is set. Shape inference does the same.
+    if (!hasNoAxes && !dynamicAxes && rawAxesIE.empty() && !isNoop)
+      hasNoAxes = true;
 
     //////////////////////////////////////////////////////////////////////
     // Reduction over all dimensions to a scalar value.
@@ -1082,13 +1086,13 @@ struct ONNXReductionOpLowering : public OpConversionPattern<ONNXReductionOp> {
     int64_t len;
     switch (getCombiningKind) {
     case VectorBuilder::CombiningKind::ADD:
-      len = VectorMachineSupport::getArchVectorLength(
-          GenericOps::SumAcrossGop, elementType);
+      len =
+          MachineModel::simd().getArchVL(GenericOps::SumAcrossGop, elementType);
       break;
     case VectorBuilder::CombiningKind::MIN:
     case VectorBuilder::CombiningKind::MAX:
-      len = VectorMachineSupport::getArchVectorLength(
-          GenericOps::SumAcrossGop, elementType);
+      len =
+          MachineModel::simd().getArchVL(GenericOps::SumAcrossGop, elementType);
       break;
     default:
       len = 1;

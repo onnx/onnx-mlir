@@ -17,7 +17,6 @@
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Krnl/KrnlHelper.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
 #include "src/Dialect/ONNX/ONNXOps/ShapeHelper.hpp"
 #include "src/Dialect/ONNX/OnnxElementsAttrBuilder.hpp"
 
@@ -172,7 +171,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
   // Rows per block: rowsPerBlock x N accumulators, plus rowsPerBlock vectors
   // of A and one of B, must fit in the vector registers, with a few to spare.
   static int64_t smallNRowsPerBlock(int64_t N) {
-    int64_t regs = VectorMachineSupport::getArchVectorRegisterNum();
+    int64_t regs = MachineModel::simd().getArchVectorRegisterNum();
     return std::clamp<int64_t>((regs - 4) / (N + 1), 1, 8);
   }
 
@@ -182,7 +181,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
       return false;
     // SIMD along K needs a vector length larger than one.
     if (!elementType.isF32() ||
-        VectorMachineSupport::getArchVectorLength(elementType) <= 1)
+        MachineModel::simd().getArchVL(elementType) <= 1)
       return false;
     // Rows of A must be contiguous along K.
     if (adaptor.getTransA())
@@ -194,7 +193,7 @@ struct ONNXGemmOpLowering : public OpConversionPattern<GemmOp> {
     // One row's N accumulators, plus a vector of A and one of B, must fit in
     // the vector registers (16 of them on some targets).
     int64_t maxN = std::min(
-        smallNMaxN, VectorMachineSupport::getArchVectorRegisterNum() - 3);
+        smallNMaxN, MachineModel::simd().getArchVectorRegisterNum() - 3);
     return N.getLiteral() >= 1 && N.getLiteral() <= maxN && K.getLiteral() >= 1;
   }
 

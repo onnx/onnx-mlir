@@ -493,8 +493,10 @@ def cosine_similarity(actual, reference):
     Formula: cos(θ) = (A · B) / (||A|| * ||B||)
     Returns value in range [-1, 1].
     """
-    actual_flat = actual.flatten()
-    reference_flat = reference.flatten()
+    # In float64: integer outputs would overflow in their own type (int32 sums
+    # of squares overflow from a few hundred thousand values of magnitude 100).
+    actual_flat = actual.flatten().astype(np.float64)
+    reference_flat = reference.flatten().astype(np.float64)
 
     dot_product = np.dot(actual_flat, reference_flat)
     norm_actual = np.linalg.norm(actual_flat)
@@ -638,28 +640,23 @@ MAX_ERRORS_TO_PRINT = 10
 def verify_outs(
     actual_outs, ref_outs, atol, rtol, max_errors_to_print=MAX_ERRORS_TO_PRINT
 ):
-    total_elements = 0
-    mismatched_elements = 0
-    printed_errors = 0
-    for index, actual_val in np.ndenumerate(actual_outs):
-        total_elements += 1
-        ref_val = ref_outs[index]
-        if np.issubdtype(actual_outs.dtype, np.dtype(bool).type):
-            if ref_val == actual_val:
-                continue
-        else:
-            # Use equation atol + rtol * abs(desired), that is used in assert_allclose.
-            diff = float(atol) + float(rtol) * abs(ref_val)
-            if abs(actual_val - ref_val) <= diff:
-                continue
-        mismatched_elements += 1
-        if printed_errors < max_errors_to_print:
-            print(
-                "  at {}".format(index),
-                "mismatch {} (actual)".format(actual_val),
-                "vs {} (reference)".format(ref_val),
-            )
-            printed_errors += 1
+    # Vectorized: a Python loop over every value takes minutes on large outputs.
+    if np.issubdtype(actual_outs.dtype, np.dtype(bool).type):
+        correct = actual_outs == ref_outs
+    else:
+        # Same test as assert_allclose: |actual - desired| <= atol + rtol * |desired|.
+        correct = np.isclose(actual_outs, ref_outs, rtol=float(rtol), atol=float(atol))
+    total_elements = correct.size
+    mismatches = np.argwhere(~correct)
+    mismatched_elements = len(mismatches)
+    printed_errors = min(mismatched_elements, max_errors_to_print)
+    for index in mismatches[:printed_errors]:
+        index = tuple(int(i) for i in index)
+        print(
+            "  at {}".format(index),
+            "mismatch {} (actual)".format(actual_outs[index]),
+            "vs {} (reference)".format(ref_outs[index]),
+        )
     if mismatched_elements == 0:
         print("  correct.\n")
         return True

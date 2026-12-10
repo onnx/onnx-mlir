@@ -32,8 +32,7 @@
 
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/Mlir/IndexExpr.hpp"
-#include "src/Dialect/Mlir/MachineModel.hpp"
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -55,25 +54,6 @@ static constexpr int64_t NO_PAR_FOUND = -1;
 // A collapseLastExclusiveDim of NO_COLLAPSE_CLAIM: "this site makes no
 // collapse-safety claim", so no levels may be collapsed.
 static constexpr int64_t NO_COLLAPSE_CLAIM = -1;
-
-// Products of large literal counts can overflow; saturate instead (a saturated
-// value is above any threshold and drives a quotient to 0).
-inline int64_t saturatingMul(int64_t a, int64_t b) {
-  assert(a >= 0 && b >= 0 && "expected non-negative counts");
-  int64_t r;
-  if (llvm::MulOverflow(a, b, r))
-    return std::numeric_limits<int64_t>::max();
-  return r;
-}
-
-// Sums of large literal counts can overflow too; saturate the same way.
-inline int64_t saturatingAdd(int64_t a, int64_t b) {
-  assert(a >= 0 && b >= 0 && "expected non-negative counts");
-  int64_t r;
-  if (llvm::AddOverflow(a, b, r))
-    return std::numeric_limits<int64_t>::max();
-  return r;
-}
 
 enum class AtLeast { NO = 0, MAYBE = 1, YES = 2 };
 
@@ -127,7 +107,7 @@ struct TripCountProduct {
 };
 
 // The work of one iteration of a body, in work units (see "Work units" in
-// MachineModel.hpp), built by describing what the body does:
+// CostModel.hpp), built by describing what the body does:
 //
 //   WorkMix()
 //       .addScalar({{GenericOps::CompareGop, 1}, {GenericOps::MemGop, 3}})
@@ -135,12 +115,13 @@ struct TripCountProduct {
 //           f32Type, rowLen)
 //       .mul(numRows)
 //
-// Each op is priced by the target as it is added (instructions x price per
-// instruction, MachineModel::getWorkPerInstruction), and the prices
-// are summed. Memory accesses are ops too (MemGop, one per load or store
-// instruction), and so are runtime calls (CallGop, one per call). The chain
-// reads left to right: mul multiplies everything added before it, not what
-// comes after, so a per-block overhead added after a mul is counted once.
+// Each mix is priced by the target's cost model as it is added
+// (CostModel::getScalarWork and getSimdWork: instructions x price per
+// instruction), and the prices are summed. Memory accesses are ops too (MemGop,
+// one per load or store instruction), and so are runtime calls (CallGop, one
+// per call). The chain reads left to right: mul multiplies everything added
+// before it, not what comes after, so a per-block overhead added after a mul is
+// counted once.
 //
 // A WorkMix is a TripCountProduct, with no data of its own: assigning it to
 // KrnlParallelCost::bodyCost keeps everything. Only a WorkMix has addScalar
@@ -190,7 +171,7 @@ struct KrnlParallelCost {
 
   // Work of one iteration of the innermost level of the bounds handed to the
   // decision, including everything the body hides there (inner krnl or scf
-  // loops, SIMD spans, memcpy), in work units (MachineModel.hpp).
+  // loops, SIMD spans, memcpy), in work units (CostModel.hpp).
   // Never a number written at the site: describe the body as a WorkMix and let
   // the target price it. A scalar gather is a scalar mix of its index clamp,
   // its address arithmetic and its loads and stores. A SIMD elementwise row is
