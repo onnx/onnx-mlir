@@ -660,6 +660,10 @@ Value MathBuilder::constant(Type type, double val) const {
         constant =
             arith::ConstantOp::create(b(), loc(), b().getF64FloatAttr(val));
       })
+      .Case<FloatType>([&](FloatType elementType) {
+        constant = arith::ConstantOp::create(
+            b(), loc(), b().getFloatAttr(elementType, val));
+      })
       .Case<IntegerType>([&](IntegerType elementType) {
         assert(val == static_cast<int64_t>(val) && "value is ambiguous");
         unsigned width = elementType.getWidth();
@@ -696,6 +700,21 @@ Value MathBuilder::constant(Type type, double val) const {
     constant = create.vec.broadcast(vecType, constant);
   }
   return constant;
+}
+
+Value MathBuilder::constant(TypedAttr val) const {
+  // As in constant(Type, double): an unsigned integer gets a signless
+  // constant, then a cast to the unsigned type.
+  if (auto intAttr = mlir::dyn_cast<IntegerAttr>(val)) {
+    auto intType = mlir::cast<IntegerType>(intAttr.getType());
+    if (intType.isUnsignedInteger()) {
+      unsigned width = intType.getWidth();
+      Value constant = arith::ConstantOp::create(b(), loc(),
+          b().getIntegerAttr(b().getIntegerType(width), intAttr.getValue()));
+      return castToUnsigned(constant, width);
+    }
+  }
+  return arith::ConstantOp::create(b(), loc(), val);
 }
 
 Value MathBuilder::constantIndex(int64_t val) const {
