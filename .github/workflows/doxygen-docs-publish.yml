@@ -4,9 +4,14 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # push generated docs to the gh-pages branch
     steps:
     - name: checkout onnx-mlir source
       uses: actions/checkout@v2

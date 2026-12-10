@@ -40,6 +40,9 @@ struct ONNXScatterNDOpLoweringToStablehlo
     auto indicesType = mlir::cast<ShapedType>(indices.getType());
     int64_t dataRank = dataType.getRank();
     int64_t indicesRank = indicesType.getRank();
+    // The update computation below only overwrites (reduction "none").
+    if (adaptor.getReduction() != "none")
+      return rewriter.notifyMatchFailure(op, "only support reduction \"none\"");
     if (indicesType.isDynamicDim(indicesRank - 1))
       return rewriter.notifyMatchFailure(
           op, "only support indices with static last dim");
