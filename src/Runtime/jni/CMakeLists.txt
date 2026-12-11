@@ -43,11 +43,6 @@ if (ONNX_MLIR_ENABLE_JNI)
             $<TARGET_PROPERTY:javaruntime,JAR_FILE> ${ONNX_MLIR_LIBRARY_PATH}/javaruntime.jar
     )
 
-  # RunONNXModelJava (utils/RunONNXModelJava) builds against the javaruntime
-  # target, which exists only from here on: utils/ is processed before src/.
-  add_subdirectory(${ONNX_MLIR_SRC_ROOT}/utils/RunONNXModelJava
-                   ${CMAKE_BINARY_DIR}/utils/RunONNXModelJava)
-
   # Build the OMTensor unit test jar and register it as a CTest test.
   # The test is a plain main()-style class (no JUnit dependency) and uses
   # Java assertions (-ea), so the JVM must be launched with that flag.

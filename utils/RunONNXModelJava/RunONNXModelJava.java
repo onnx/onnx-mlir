@@ -33,9 +33,12 @@ import java.math.MathContext;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.DoubleSummaryStatistics;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 
 public class RunONNXModelJava {
 
@@ -88,9 +91,12 @@ public class RunONNXModelJava {
       "  -h, --help                print this help",
       "Not available (no compiler, no numpy): " + String.join(" ", UNSUPPORTED));
 
-  static void fail(String msg) {
+  // Prints the error and exits. Callers write "throw fail(...)", so that the
+  // compiler knows they stop there; the exception is never thrown.
+  static RuntimeException fail(String msg) {
     System.err.println("error: " + msg);
     System.exit(1);
+    return new IllegalStateException(msg);
   }
 
   static void parseArgs(String[] args) {
@@ -102,7 +108,7 @@ public class RunONNXModelJava {
         a = a.substring(0, eq);
       }
       if (UNSUPPORTED.contains(a))
-        fail("option " + a + " is not available in RunONNXModelJava (no "
+        throw fail("option " + a + " is not available in RunONNXModelJava (no "
             + "compiler, no numpy); see --help");
       switch (a) {
       case "-h":
@@ -127,7 +133,7 @@ public class RunONNXModelJava {
       }
       if (val == null) {
         if (i + 1 >= args.length)
-          fail("option " + a + " needs a value; see --help");
+          throw fail("option " + a + " needs a value; see --help");
         val = args[++i];
       }
       switch (a) {
@@ -158,13 +164,13 @@ public class RunONNXModelJava {
       case "--n-iteration":
         iterations = nonNegative(a, val);
         if (iterations == 0)
-          fail(a + " must be positive");
+          throw fail(a + " must be positive");
         break;
       case "--pool":
         pool = nonNegative(a, val);
         break;
       default:
-        fail("unknown option " + a + "; see --help");
+        throw fail("unknown option " + a + "; see --help");
       }
     }
   }
@@ -176,8 +182,7 @@ public class RunONNXModelJava {
         return v;
     } catch (NumberFormatException e) {
     }
-    fail(opt + " expects a non-negative integer, got '" + val + "'");
-    return 0;
+    throw fail(opt + " expects a non-negative integer, got '" + val + "'");
   }
 
   // ===========================================================================
@@ -192,7 +197,7 @@ public class RunONNXModelJava {
     if (jar.isDirectory())
       jar = new File(jar, modelName + ".jar");
     if (!jar.isFile())
-      fail("Input model " + jar.getPath() + " does not exist");
+      throw fail("Input model " + jar.getPath() + " does not exist");
     URL self = RunONNXModelJava.class.getProtectionDomain().getCodeSource()
                    .getLocation();
     File me = new File(self.toURI());
@@ -226,12 +231,17 @@ public class RunONNXModelJava {
 
   static final class Pool {
     private static Class<?> cls;
+    static int ok, errOpen; // OMPool.OK, OMPool.ERR_OPEN
 
     static boolean available() {
       try {
         cls = Class.forName("com.ibm.onnxmlir.OMPool");
+        ok = cls.getField("OK").getInt(null);
+        errOpen = cls.getField("ERR_OPEN").getInt(null);
       } catch (ClassNotFoundException e) {
         return false;
+      } catch (ReflectiveOperationException e) {
+        throw new RuntimeException("OMPool does not match this tool", e);
       }
       return (Boolean) call("isSupported");
     }
@@ -264,8 +274,8 @@ public class RunONNXModelJava {
         System.out.println("warning: " + v + "=" + System.getenv(v)
             + " in the environment sets the thread limit, not --pool");
     int rc = (Integer) Pool.call("start", n);
-    if (rc != 0 && rc != 6) // OMPool.OK, OMPool.ERR_OPEN
-      fail("OMPool.start(" + n + ") failed, rc=" + rc);
+    if (rc != Pool.ok && rc != Pool.errOpen)
+      throw fail("OMPool.start(" + n + ") failed, rc=" + rc);
     System.out.println("pomp pool started, limit " + Pool.call("getThreadLimit")
         + " (requested " + n + "), " + Pool.call("size")
         + " lent threads in");
@@ -284,15 +294,14 @@ public class RunONNXModelJava {
   static final String[] NUMPY_NAME = {"", "float32", "uint8", "int8", "uint16",
       "int16", "int32", "int64", "str", "bool_", "float16", "float64", "uint32",
       "uint64", "complex64", "complex128", "bfloat16", "", "", "", "", ""};
-  static final int FLOAT = 1, UINT8 = 2, INT8 = 3, UINT16 = 4, INT16 = 5,
-                   INT32 = 6, INT64 = 7, BOOL = 9, DOUBLE = 11, UINT32 = 12,
-                   UINT64 = 13;
+  static final int FLOAT = OMTensor.ONNX_TYPE_FLOAT,
+      UINT8 = OMTensor.ONNX_TYPE_UINT8, INT8 = OMTensor.ONNX_TYPE_INT8,
+      UINT16 = OMTensor.ONNX_TYPE_UINT16, INT16 = OMTensor.ONNX_TYPE_INT16,
+      INT32 = OMTensor.ONNX_TYPE_INT32, INT64 = OMTensor.ONNX_TYPE_INT64,
+      STRING = OMTensor.ONNX_TYPE_STRING, BOOL = OMTensor.ONNX_TYPE_BOOL,
+      FLOAT16 = OMTensor.ONNX_TYPE_FLOAT16, DOUBLE = OMTensor.ONNX_TYPE_DOUBLE,
+      UINT32 = OMTensor.ONNX_TYPE_UINT32, UINT64 = OMTensor.ONNX_TYPE_UINT64;
   static final int TYPES = MLIR_NAME.length;
-
-  static boolean isInputType(int t) {
-    return t == FLOAT || t == DOUBLE || t == INT8 || t == INT16 || t == INT32
-        || t == INT64 || t == BOOL;
-  }
 
   static int mlirNameToType(String s) {
     if (s.equals("float"))
@@ -376,12 +385,12 @@ public class RunONNXModelJava {
     List<Sig> out = new ArrayList<>();
     Json j = new Json(sig);
     if (!j.eat('['))
-      fail("cannot parse the model's signature: " + sig);
+      throw fail("cannot parse the model's signature: " + sig);
     while (!j.eat(']')) {
       if (j.eat(','))
         continue;
       if (!j.eat('{'))
-        fail("cannot parse the model's signature: " + sig);
+        throw fail("cannot parse the model's signature: " + sig);
       Sig e = new Sig();
       while (!j.eat('}')) {
         if (j.eat(','))
@@ -425,7 +434,7 @@ public class RunONNXModelJava {
     for (String entry : info.split(",")) {
       String[] parts = entry.split(":", -1);
       if (parts.length != 2)
-        fail("Expected one ':' separator in '" + entry + "'");
+        throw fail("Expected one ':' separator in '" + entry + "'");
       long lo, hi;
       String idx = parts[0].trim();
       try {
@@ -433,14 +442,13 @@ public class RunONNXModelJava {
         lo = Long.parseLong((dash > 0 ? idx.substring(0, dash) : idx).trim());
         hi = dash > 0 ? Long.parseLong(idx.substring(dash + 1).trim()) : lo;
       } catch (NumberFormatException e) {
-        fail("Failed to parse input ID from '" + entry + "'");
-        return over;
+        throw fail("Failed to parse input ID from '" + entry + "'");
       }
       if (lo != -1 && (lo < 0 || lo >= numInputs))
-        fail("Input ID " + lo + " out of range (must be -1 or 0.."
+        throw fail("Input ID " + lo + " out of range (must be -1 or 0.."
             + (numInputs - 1) + ")");
       if (lo >= 0 && (hi < lo || hi >= numInputs))
-        fail("Range end " + hi + " invalid (must be " + lo + ".."
+        throw fail("Range end " + hi + " invalid (must be " + lo + ".."
             + (numInputs - 1) + ")");
       List<Long> dims = new ArrayList<>();
       for (String d : parts[1].split("x")) {
@@ -448,14 +456,14 @@ public class RunONNXModelJava {
         try {
           v = Long.parseLong(d.trim());
         } catch (NumberFormatException e) {
-          fail("Failed to parse dimension from '" + d + "'");
-          return over;
+          throw fail("Failed to parse dimension from '" + d + "'");
         }
         if (v < -1)
-          fail("expected dimension value: -1 or positive, got " + v);
+          throw fail("expected dimension value: -1 or positive, got " + v);
         dims.add(v);
       }
-      for (long i = (lo == -1 ? 0 : lo); i <= (lo == -1 ? numInputs - 1 : hi); i++)
+      long first = lo == -1 ? 0 : lo, last = lo == -1 ? numInputs - 1 : hi;
+      for (long i = first; i <= last; i++)
         over.set((int) i, dims);
     }
     return over;
@@ -469,19 +477,19 @@ public class RunONNXModelJava {
       for (int d = 0; d < shape.size() && d < o.size(); d++) {
         long s = shape.get(d), v = o.get(d);
         if (s >= 0 && v >= 0 && s != v)
-          fail("tensor " + i + " dim " + d + ": signature value " + s
+          throw fail("tensor " + i + " dim " + d + ": signature value " + s
               + " conflicts with shapeInfo value " + v);
         if (s < 0 && v >= 0)
           shape.set(d, v);
         else if (s < 0)
-          fail("tensor " + i + " dim " + d + " is dynamic in both signature "
+          throw fail("tensor " + i + " dim " + d + " is dynamic in both signature "
               + "and shapeInfo; provide a static value");
       }
     }
   }
 
   static double defaultLB(int t) {
-    if (t == FLOAT || t == DOUBLE || t == 10)
+    if (t == FLOAT || t == DOUBLE || t == FLOAT16)
       return -0.1;
     if (t == INT8 || t == INT16 || t == INT32 || t == INT64)
       return -10.0;
@@ -489,11 +497,11 @@ public class RunONNXModelJava {
   }
 
   static double defaultUB(int t) {
-    if (t == FLOAT || t == DOUBLE || t == 10)
+    if (t == FLOAT || t == DOUBLE || t == FLOAT16)
       return 0.1;
     if (t == BOOL)
       return 1.0;
-    if (t == 8)
+    if (t == STRING)
       return 63.0;
     return 10.0;
   }
@@ -504,20 +512,19 @@ public class RunONNXModelJava {
     for (String entry : bounds.split(",")) {
       String[] parts = entry.split(":", -1);
       if (parts.length != 2)
-        fail("Expected one ':' separator in bound entry '" + entry + "'");
+        throw fail("Expected one ':' separator in bound entry '" + entry + "'");
       String name = parts[0].trim();
       if (name.isEmpty())
-        fail("Empty type name in bound entry '" + entry + "'");
+        throw fail("Empty type name in bound entry '" + entry + "'");
       double v;
       try {
         v = Double.parseDouble(parts[1].trim());
       } catch (NumberFormatException e) {
-        fail("Failed to parse bound value from '" + parts[1] + "'");
-        return;
+        throw fail("Failed to parse bound value from '" + parts[1] + "'");
       }
       int t = numpyNameToType(name);
       if (t == 0)
-        fail("Unknown type name '" + name + "' in bound override");
+        throw fail("Unknown type name '" + name + "' in bound override");
       arr[t] = v;
     }
   }
@@ -535,7 +542,7 @@ public class RunONNXModelJava {
       n *= shape[d];
     }
     if (n > Integer.MAX_VALUE)
-      fail("input " + s.name + " has " + n + " elements: too large for Java");
+      throw fail("input " + s.name + " has " + n + " elements: too large for Java");
     int len = (int) n;
     switch (s.type) {
     case FLOAT: {
@@ -576,9 +583,8 @@ public class RunONNXModelJava {
       return new OMTensor(a, shape, s.type == BOOL);
     }
     default:
-      fail("input " + s.name + " has type " + s.typeName
+      throw fail("input " + s.name + " has type " + s.typeName
           + ", which the Java API (OMTensor) cannot create");
-      return null;
     }
   }
 
@@ -612,14 +618,11 @@ public class RunONNXModelJava {
       return Double.toString(v);
     BigDecimal b = new BigDecimal(v).round(new MathContext(6));
     int exp = b.precision() - b.scale() - 1;
-    String r;
-    if (exp < -4 || exp >= 6) {
-      String m = b.movePointLeft(exp).stripTrailingZeros().toPlainString();
-      r = m + "e" + (exp < 0 ? "-" : "+") + (Math.abs(exp) < 10 ? "0" : "")
-          + Math.abs(exp);
-    } else
-      r = b.stripTrailingZeros().toPlainString();
-    return r;
+    if (exp >= -4 && exp < 6)
+      return b.stripTrailingZeros().toPlainString();
+    String m = b.movePointLeft(exp).stripTrailingZeros().toPlainString();
+    return m + "e" + (exp < 0 ? "-" : "+") + (Math.abs(exp) < 10 ? "0" : "")
+        + Math.abs(exp);
   }
 
   // Python's repr of a float: the shortest digits that read back the same
@@ -630,15 +633,13 @@ public class RunONNXModelJava {
       return "0.0";
     BigDecimal b = new BigDecimal(Double.toString(Math.abs(v)));
     int exp = b.precision() - b.scale() - 1;
-    String digits = b.unscaledValue().toString().replaceAll("0+$", "");
-    if (digits.isEmpty())
-      digits = "0";
     String r;
     if (exp >= -4 && exp < 16) {
       r = b.stripTrailingZeros().toPlainString();
       if (!r.contains("."))
         r += ".0";
     } else {
+      String digits = b.unscaledValue().toString().replaceAll("0+$", "");
       r = digits.charAt(0) + (digits.length() > 1 ? "." + digits.substring(1) : "")
           + "e" + (exp < 0 ? "-" : "+") + (Math.abs(exp) < 10 ? "0" : "")
           + Math.abs(exp);
@@ -650,87 +651,106 @@ public class RunONNXModelJava {
     return t == BOOL ? "bool" : (t < TYPES ? NUMPY_NAME[t] : "unknown");
   }
 
-  // Values of a tensor as strings, null if the Java API cannot read them.
-  static String[] values(OMTensor t) {
-    int ty = t.getDataType();
-    int n = (int) t.getNumElems();
-    String[] v = new String[n];
-    switch (ty) {
+  // Element k of a tensor as a string, or null if the Java API cannot read
+  // the tensor's type. The data is read once; strings are made only for the
+  // elements printed.
+  static LongFunction<String> element(OMTensor t) {
+    switch (t.getDataType()) {
     case FLOAT: {
       float[] a = t.getFloatData();
-      for (int k = 0; k < n; k++)
-        v[k] = Float.toString(a[k]);
-      return v;
+      return k -> Float.toString(a[(int) k]);
     }
     case DOUBLE: {
       double[] a = t.getDoubleData();
-      for (int k = 0; k < n; k++)
-        v[k] = Double.toString(a[k]);
-      return v;
+      return k -> Double.toString(a[(int) k]);
     }
-    case INT64:
+    case INT64: {
+      long[] a = t.getLongData();
+      return k -> Long.toString(a[(int) k]);
+    }
     case UINT64: {
       long[] a = t.getLongData();
-      for (int k = 0; k < n; k++)
-        v[k] = ty == INT64 ? Long.toString(a[k]) : Long.toUnsignedString(a[k]);
-      return v;
+      return k -> Long.toUnsignedString(a[(int) k]);
     }
-    case INT32:
+    case INT32: {
+      int[] a = t.getIntData();
+      return k -> Integer.toString(a[(int) k]);
+    }
     case UINT32: {
       int[] a = t.getIntData();
-      for (int k = 0; k < n; k++)
-        v[k] = ty == INT32 ? Integer.toString(a[k])
-                           : Integer.toUnsignedString(a[k]);
-      return v;
+      return k -> Integer.toUnsignedString(a[(int) k]);
     }
-    case INT16:
+    case INT16: {
+      short[] a = t.getShortData();
+      return k -> Integer.toString(a[(int) k]);
+    }
     case UINT16: {
       short[] a = t.getShortData();
-      for (int k = 0; k < n; k++)
-        v[k] = Integer.toString(ty == INT16 ? a[k] : a[k] & 0xffff);
-      return v;
+      return k -> Integer.toString(a[(int) k] & 0xffff);
     }
-    case INT8:
+    case INT8: {
+      byte[] a = t.getByteData();
+      return k -> Integer.toString(a[(int) k]);
+    }
     case UINT8: {
       byte[] a = t.getByteData();
-      for (int k = 0; k < n; k++)
-        v[k] = Integer.toString(ty == INT8 ? a[k] : a[k] & 0xff);
-      return v;
+      return k -> Integer.toString(a[(int) k] & 0xff);
     }
     case BOOL: {
       byte[] a = t.getBoolData();
-      for (int k = 0; k < n; k++)
-        v[k] = a[k] != 0 ? "True" : "False";
-      return v;
+      return k -> a[(int) k] != 0 ? "True" : "False";
     }
     default:
       return null;
     }
   }
 
-  // Nested brackets, as numpy prints: values right-aligned to one width, lines
-  // wrapped at 75 characters, rows indented under their bracket, a blank line
-  // between blocks of rank 3 and more, and beyond 1000 values only the first
-  // and last 3 entries of each dimension.
+  // Nested brackets, as numpy prints: values right-aligned to the width of
+  // the widest printed value, lines wrapped at 75 characters, rows indented
+  // under their bracket, a blank line between blocks of rank 3 and more, and
+  // beyond 1000 values only the first and last 3 entries of each dimension.
   static final int LINE_WIDTH = 75;
 
-  static String format(String[] v, long[] shape) {
+  static String format(LongFunction<String> el, long[] shape) {
     if (shape.length == 0)
-      return v[0];
-    boolean summarize = v.length > 1000;
-    int width = 0;
-    for (String x : v)
-      width = Math.max(width, x.length());
+      return el.apply(0);
+    long n = 1;
+    for (long d : shape)
+      n *= d;
+    boolean summarize = n > 1000;
+    int[] width = {0};
+    forPrinted(shape, 0, 0, summarize,
+        k -> width[0] = Math.max(width[0], el.apply(k).length()));
     StringBuilder sb = new StringBuilder();
-    format(sb, v, shape, 0, 0, summarize, width);
+    format(sb, el, shape, 0, 0, summarize, width[0]);
     return sb.toString();
   }
 
-  static void format(StringBuilder sb, String[] v, long[] shape, int dim,
-      long offset, boolean summarize, int width) {
-    long n = shape[dim], stride = 1;
+  static long stride(long[] shape, int dim) {
+    long stride = 1;
     for (int d = dim + 1; d < shape.length; d++)
       stride *= shape[d];
+    return stride;
+  }
+
+  // Calls f with the offset of each element printed: all of them, or, when
+  // summarizing, those among the first and last 3 entries of each dimension.
+  static void forPrinted(long[] shape, int dim, long offset, boolean summarize,
+      LongConsumer f) {
+    long n = shape[dim], stride = stride(shape, dim);
+    for (long i = 0; i < n; i++) {
+      if (summarize && n > 6 && i == 3)
+        i = n - 3;
+      if (dim == shape.length - 1)
+        f.accept(offset + i);
+      else
+        forPrinted(shape, dim + 1, offset + i * stride, summarize, f);
+    }
+  }
+
+  static void format(StringBuilder sb, LongFunction<String> el, long[] shape,
+      int dim, long offset, boolean summarize, int width) {
+    long n = shape[dim], stride = stride(shape, dim);
     boolean last = dim == shape.length - 1;
     String rowSep = "\n".repeat(Math.max(1, shape.length - dim - 1))
                     + " ".repeat(dim + 1);
@@ -738,16 +758,12 @@ public class RunONNXModelJava {
     int lineStart = sb.lastIndexOf("\n") + 1;
     for (long i = 0; i < n; i++) {
       if (summarize && n > 6 && i == 3) {
-        if (last)
-          sb.append("...");
-        else
-          sb.append(" ".repeat(0)).append("...");
+        sb.append("...").append(last ? " " : rowSep);
         i = n - 4;
-        sb.append(last ? " " : rowSep);
         continue;
       }
       if (last) {
-        String x = v[(int) (offset + i)];
+        String x = el.apply(offset + i);
         String cell = " ".repeat(width - x.length()) + x;
         if (i > 0 && sb.length() - lineStart + 1 + cell.length() + 1 > LINE_WIDTH) {
           sb.append('\n').append(" ".repeat(dim + 1));
@@ -756,7 +772,7 @@ public class RunONNXModelJava {
           sb.append(' ');
         sb.append(cell);
       } else {
-        format(sb, v, shape, dim + 1, offset + i * stride, summarize, width);
+        format(sb, el, shape, dim + 1, offset + i * stride, summarize, width);
         if (i < n - 1)
           sb.append(rowSep);
       }
@@ -769,40 +785,32 @@ public class RunONNXModelJava {
     StringBuilder dims = new StringBuilder();
     for (long d : shape)
       dims.append(d).append('x');
-    String[] v = values(t);
-    StringBuilder sb = new StringBuilder();
-    if (v == null)
-      sb.append("(type ").append(MLIR_NAME[t.getDataType()])
-          .append(" cannot be read with the Java API)");
-    else
-      sb.append(format(v, shape));
+    LongFunction<String> el = element(t);
+    String body = el == null ? "(type " + MLIR_NAME[t.getDataType()]
+                                  + " cannot be read with the Java API)"
+                             : format(el, shape);
     System.out.println("The " + ordinal(i + 1) + " " + what + " " + name + ":["
-        + dims + numpyType(t.getDataType()) + "] is: \n " + sb + " \n");
+        + dims + numpyType(t.getDataType()) + "] is: \n " + body + " \n");
   }
 
   // ===========================================================================
   // Statistics, as RunONNXModel.py's process_perf_results.
 
   static String stats(double[] d) {
-    double min = Double.MAX_VALUE, max = -Double.MAX_VALUE, sum = 0;
-    for (double x : d) {
-      min = Math.min(min, x);
-      max = Math.max(max, x);
-      sum += x;
-    }
-    double mean = sum / d.length, var = 0;
+    DoubleSummaryStatistics st = Arrays.stream(d).summaryStatistics();
+    double mean = st.getAverage(), var = 0;
     for (double x : d)
       var += (x - mean) * (x - mean);
-    return String.format(" min, %.6e, max, %.6e, mean, %.6e, stdev, %.6e", min,
-        max, mean, Math.sqrt(var / d.length));
+    return String.format(" min, %.6e, max, %.6e, mean, %.6e, stdev, %.6e",
+        st.getMin(), st.getMax(), mean, Math.sqrt(var / d.length));
   }
 
-  static double[] withoutQuartiles(double[] d, int percent) {
+  // Without the top and bottom quarter, as data_without_top_bottom_quartile(
+  // data, 25): at least one value always remains.
+  static double[] withoutQuartiles(double[] d) {
     double[] s = d.clone();
     Arrays.sort(s);
-    int trim = (int) (percent * s.length / 100.0);
-    if (trim == 0 || s.length - 2 * trim < 1)
-      return s;
+    int trim = s.length / 4;
     return Arrays.copyOfRange(s, trim, s.length - trim);
   }
 
@@ -820,7 +828,7 @@ public class RunONNXModelJava {
       Class.forName("com.ibm.onnxmlir.OMModel", false,
           RunONNXModelJava.class.getClassLoader());
     } catch (ClassNotFoundException e) {
-      fail("no model on the class path: use --load-model model.jar, or "
+      throw fail("no model on the class path: use --load-model model.jar, or "
           + "java -cp model.jar" + File.pathSeparator
           + "RunONNXModelJava.jar RunONNXModelJava");
     }
@@ -855,18 +863,16 @@ public class RunONNXModelJava {
       Sig s = inputs.get(i);
       for (int d = 0; d < s.dims.size(); d++)
         if (s.dims.get(d) < 0)
-          fail("tensor " + i + " dim " + d + " is dynamic; cannot allocate "
+          throw fail("tensor " + i + " dim " + d + " is dynamic; cannot allocate "
               + "data — provide a concrete value via --shape-info");
-      if (!isInputType(s.type))
-        fail("input " + s.name + " has type " + s.typeName
-            + ", which the Java API (OMTensor) cannot create");
+      // First, so that a type OMTensor cannot create fails before its line.
+      in[i] = randomTensor(s, lb[s.type], ub[s.type], rnd);
       StringBuilder sh = new StringBuilder();
       for (long d : s.dims)
         sh.append(' ').append(d);
       System.out.println("Input " + i + ": tensor of " + MLIR_NAME[s.type]
           + " with shape" + sh + ", value range [" + g(lb[s.type]) + ", "
           + g(ub[s.type]) + "]");
-      in[i] = randomTensor(s, lb[s.type], ub[s.type], rnd);
     }
     if (printInput)
       for (int i = 0; i < in.length; i++)
@@ -894,7 +900,7 @@ public class RunONNXModelJava {
     if (iterations > 1) {
       System.out.println("  Statistics 1 (excluding warmup)," + stats(perf));
       System.out.println("  Statistics 2 (no warmup/quart.),"
-          + stats(withoutQuartiles(perf, 25)));
+          + stats(withoutQuartiles(perf)));
     }
     if (printOutput) {
       OMTensor[] o = out.getOmtArray();

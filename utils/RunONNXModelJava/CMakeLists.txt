@@ -3,9 +3,8 @@
 # RunONNXModelJava: runs a model compiled to a jar (--EmitJNI) as
 # utils/RunONNXModel.py runs a compiled .so (see README.md).
 #
-# Included from src/Runtime/jni/CMakeLists.txt, once the javaruntime target
-# exists (utils/ is processed before src/), and so only when
-# ONNX_MLIR_ENABLE_JNI is set.
+# Included from the top-level CMakeLists.txt after src/, once the javaruntime
+# target exists, and only when ONNX_MLIR_ENABLE_JNI is set.
 
 add_jar(RunONNXModelJava
   RunONNXModelJava.java
