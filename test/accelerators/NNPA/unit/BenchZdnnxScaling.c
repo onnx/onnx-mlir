@@ -13,8 +13,8 @@
 // per zAIU thread count, and checks that every thread count gives the same
 // output as the first one. With -k, instead measures the parameters of the
 // zdnnx cost model (cost_model.h) on this machine, on the matmuls of the models
-// that om-benchmark runs, and prints them in the form that the environment
-// variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
+// listed in calibrate_cost_model, and prints them in the form that the
+// environment variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
 //
 // Usage: BenchZdnnxScaling [-t 1,8] [-n iters] [-w warmup] [-f name-filter]
 //                          [-m M,K,N[,B]] [-q M,K,N[,B]] [-o ops]
@@ -694,7 +694,7 @@ static int measure_regions(
 // With T = 1, the copy and region parameters keep their current values.
 //
 // Tile shapes come from the stickified tensor sizes in z17 profiles of the
-// models run by om-benchmark, across their sequence lengths and batch sizes:
+// models listed below, across their sequence lengths and batch sizes:
 // m is rounded up to 32 rows, K to 32 or 64 elements, and n to 64 columns, so a
 // one-row matmul has m = 32. Copy samples use fp16 matmuls split along M into T
 // tiles; region samples use the matmuls in measure_regions. Add matmuls from new

@@ -31,10 +31,10 @@
 #include "zdnnx_private.h"
 
 // Measured on z17 with one zAIU per chip, by BenchZdnnxScaling -k on the
-// matmuls of the models that om-benchmark runs, which the benchmark lists. The
-// modeled times are within about 15% of the measured times of the fp16 and
-// quantized tiles, and 20% of the copies, which are underestimated on tiles of
-// 32 rows. The region time differs between ops, 2.8 to 3.5 us for fp16 tiles
+// matmuls of the models listed in its calibrate_cost_model. The modeled times
+// are within about 15% of the measured times of the fp16 and quantized tiles,
+// and 20% of the copies, which are underestimated on tiles of 32 rows. The
+// region time differs between ops, 2.8 to 3.5 us for fp16 tiles
 // on 2 to 8 threads and 3.5 to 5.1 us for quantized ones on 4 to 8 threads, so
 // the region terms, which are fitted on both, are up to 30% off.
 //
