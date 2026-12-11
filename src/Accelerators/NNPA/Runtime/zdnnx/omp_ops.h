@@ -24,6 +24,10 @@
 // Get the number of threads for multiple zAIUs.
 uint32_t zdnnx_get_num_zaiu_threads();
 
+// Override the number of threads for multiple zAIUs (used by benchmarks to
+// compare thread counts in one process).
+void zdnnx_set_num_zaiu_threads(uint32_t num_threads);
+
 zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
     const zdnn_ztensor *input_b, const zdnn_ztensor *input_c, bool transpose_a,
     bool transpose_b, int op_type, zdnn_ztensor *output, bool is_bcast);

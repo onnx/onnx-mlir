@@ -17,6 +17,8 @@ add_onnx_mlir_library(RuntimeNNPA STATIC
   zdnnx/zdnnx_ops_private.c
   zdnnx/seq_ops.c
   zdnnx/omp_ops.c
+  zdnnx/chip_binding.c
+  zdnnx/cost_model.c
   zdnnx/utils.c
 
   EXCLUDE_FROM_OM_LIBS

@@ -17,9 +17,10 @@
 //    (plain malloc below 1 MB), freed with free(). In both cases, on Linux, a
 //    buffer of 1 MB or more is 1 MB-aligned and advised for huge pages.
 // 2. Hit or miss: the bin's most recently freed available buffer is handed
-//    out (hit); without one, a new buffer is allocated outside the mutex
-//    (miss). Epoch policy: a stale buffer is not handed out; it and the older
-//    ones of its bin are returned to the system, and the request misses.
+//    out (hit), preferring one last freed by the calling thread; without one,
+//    a new buffer is allocated outside the mutex (miss). Epoch policy: a stale
+//    buffer is not handed out; it and the older ones of its bin are returned to
+//    the system, and the request misses.
 // 3. OMCacheFree / OMCacheFreeSized: a buffer that was not served from the
 //    cache goes to free(); OMCacheFreeSized, given the size, does so without
 //    taking the mutex. A cache buffer goes back on its bin's available list,
@@ -136,6 +137,8 @@ extern "C" {
 #define CACHE_USE_HUGE_PAGES 0
 #endif
 #define CACHE_MAX_BINS 256
+// Available buffers of a bin looked at for one freed by the calling thread.
+#define CACHE_AFFINITY_SCAN 32
 // Registry buckets (fixed, never resized): 1024, i.e. 8 KB of bucket heads.
 #define CACHE_REGISTRY_LOG2 10
 #define CACHE_REGISTRY_BUCKETS (1 << CACHE_REGISTRY_LOG2)
@@ -224,6 +227,11 @@ typedef struct OMCacheBufferDesc {
   struct OMCacheBufferDesc *availablePrev, *availableNext;
   // Age stamp: value of cache.freeClock when the buffer was last freed.
   uint64_t freedAt;
+  // Thread that last freed the buffer. A hit prefers a buffer of the calling
+  // thread, whose data is likely still in the caches of its chip: with zdnnx
+  // multi-zAIU threads on different chips, handing a buffer from one chip to
+  // another moves all its cache lines across chips.
+  pthread_t freedBy;
   // Next descriptor in the same registry bucket (hash collision chain).
   struct OMCacheBufferDesc *bucketNext;
   size_t requestSize; // Size asked for by the current user (statistics).
@@ -871,6 +879,13 @@ static void *tryAllocInCache(size_t size) {
       bin->statStaleReleases += detachAllAvailableInBin(bin, &detached);
   }
   OMCacheBufferDesc *desc = bin->availableHead; // NULL if stale.
+  pthread_t self = pthread_self();
+  OMCacheBufferDesc *d = desc;
+  for (int i = 0; d && i < CACHE_AFFINITY_SCAN; ++i, d = d->availableNext)
+    if (pthread_equal(d->freedBy, self)) {
+      desc = d;
+      break;
+    }
   if (desc) {
     // Hit: the buffer is still mapped, so it is handed out as is.
     removeFromAvailableList(desc);
@@ -937,6 +952,7 @@ static void freeInCache(void *buffer) {
   } else {
     addToAvailableList(desc); // Stamps desc->freedAt from cache.freeClock.
     desc->freedEpoch = cache.epoch;
+    desc->freedBy = pthread_self();
   }
   while (cache.availableBytes > cache.maxAvailableBytes) {
     OMCacheBufferDesc *oldest = findOldestAvailable();
