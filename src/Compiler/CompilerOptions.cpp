@@ -82,6 +82,8 @@ float constantsToFileSingleThreshold;                  // onnx-mlir only
 bool VerboseOutput;                                    // onnx-mlir only
 std::vector<std::string> Xopt;                         // onnx-mlir only
 std::vector<std::string> Xllc;                         // onnx-mlir only
+std::string llvmMcpu;                                  // onnx-mlir only
+std::string llvmMattr;                                 // onnx-mlir only
 std::string mllvm;                                     // onnx-mlir only
 std::string instrumentOps;                             // onnx-mlir only
 unsigned instrumentControlBits;                        // onnx-mlir only
@@ -601,6 +603,26 @@ static llvm::cl::list<std::string, std::vector<std::string>> XllcOpt("Xllc",
     llvm::cl::value_desc("A valid LLVM's 'llc' option"),
     llvm::cl::location(Xllc), llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden,
     llvm::cl::ValueRequired, llvm::cl::ZeroOrMore, llvm::cl::CommaSeparated);
+
+static llvm::cl::opt<std::string, true> llvmMcpuOpt("llvm-mcpu",
+    llvm::cl::desc(
+        "CPU given to LLVM's 'opt' and 'llc' (e.g. arch15, apple-m1, znver3).\n"
+        "Overrides the CPU derived from --march/--mcpu, including the cap of\n"
+        "IBM Z levels to arch14. Only LLVM code generation changes: the\n"
+        "onnx-mlir decisions (vector and cost models, NNPA level) still\n"
+        "follow --march."),
+    llvm::cl::value_desc("A CPU known to LLVM"), llvm::cl::location(llvmMcpu),
+    llvm::cl::cat(OnnxMlirOptions), llvm::cl::ValueRequired);
+
+static llvm::cl::opt<std::string, true> llvmMattrOpt("llvm-mattr",
+    llvm::cl::desc(
+        "Target features given to LLVM's 'opt' and 'llc' (e.g. -neon or\n"
+        "+avx512f,-avx512bw), as for their --mattr option. Only LLVM code\n"
+        "generation changes: onnx-mlir still vectorizes for --march, so\n"
+        "removing a vector feature makes LLVM scalarize that code."),
+    llvm::cl::value_desc("A comma-separated list of +/- LLVM features"),
+    llvm::cl::location(llvmMattr), llvm::cl::cat(OnnxMlirOptions),
+    llvm::cl::ValueRequired);
 
 static llvm::cl::opt<std::string, true> mllvmOpt("mllvm",
     llvm::cl::desc(
@@ -1384,16 +1406,14 @@ void setTargetCPU(const std::string &cpu) {
 
 void clearTargetCPU() { mcpu.clear(); }
 
-// The highest IBM Z level the LLVM onnx-mlir builds against
-// (utils/clone-mlir.sh) knows: arch15 (z17). A newer --march is given to the
-// LLVM tools as this level. Raise it when an LLVM upgrade adds a newer one.
-#define MAX_LLVM_Z_ARCH_LEVEL 15
-// TODO: z17 code generation (arch15) is used only with --test-compiler-opt;
-// otherwise z17 is compiled as arch14 (z16). Measured slower than arch14 on
-// z17 (granite-embedding-97m-r2, 2026-12-08: CPU +4%, from
-// unstick-split-heads +13%, Where +26%, mul-add-stick +9%). Revisit with a
-// newer LLVM.
-#define DEFAULT_MAX_LLVM_Z_ARCH_LEVEL 14
+// Highest IBM Z architecture level passed to the LLVM tools. Any newer --march
+// is lowered to this level.
+// TODO: LLVM already supports arch15 (z17), but we cap at arch14 (z16) because
+// arch15 code ran slower on z17. On granite-embedding-97m-r2 (2026-12-08), CPU
+// time was 4% higher, with unstick-split-heads +13%, Where +26%, and
+// mul-add-stick +9%. Revisit with a newer LLVM; --llvm-mcpu=arch15 bypasses
+// the cap to measure it.
+#define MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
   // With cpu only, return the mcpu value; without it, prepend with "--mcpu=".
@@ -1403,13 +1423,14 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
   // the LLVM Toolchain --mcpu. Convert below the --march into their
   // corresponding --mcpu equivalent.
   if (forLLVMToolchain) {
+    // A CPU given with --llvm-mcpu replaces all the derivations below.
+    if (!llvmMcpu.empty())
+      return str + llvmMcpu;
     // Handle special case for Z.
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1) {
       // Cap at the max supported LLVM level.
-      int64_t maxLevel = debugTestCompilerOpt ? MAX_LLVM_Z_ARCH_LEVEL
-                                              : DEFAULT_MAX_LLVM_Z_ARCH_LEVEL;
-      zArchNum = std::min(zArchNum, maxLevel);
+      zArchNum = std::min<int64_t>(zArchNum, MAX_LLVM_Z_ARCH_LEVEL);
       return str.append("arch" + std::to_string(zArchNum));
     }
     // Pass the x86 CPU given by --march (e.g. "znver3"), unless --mcpu is set.
@@ -1423,6 +1444,18 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
       return str + march;
   }
   return (mcpu != "") ? str + mcpu : "";
+}
+
+// Support for the LLVM-only cpu and features.
+void setLLVMTargetCPU(const std::string &cpu) { llvmMcpu = cpu; }
+void clearLLVMTargetCPU() { llvmMcpu.clear(); }
+void setLLVMTargetAttr(const std::string &attr) { llvmMattr = attr; }
+void clearLLVMTargetAttr() { llvmMattr.clear(); }
+
+std::string getLLVMTargetAttrOption(bool attrOnly) {
+  if (llvmMattr.empty())
+    return "";
+  return attrOnly ? llvmMattr : "--mattr=" + llvmMattr;
 }
 
 // Support for Accel.
@@ -1609,6 +1642,12 @@ int setCompilerOption(const OptionKind kind, const std::string &val) {
   case OptionKind::Verbose:
     setVerboseOption();
     break;
+  case OptionKind::LLVMTargetCPU:
+    setLLVMTargetCPU(val);
+    break;
+  case OptionKind::LLVMTargetAttr:
+    setLLVMTargetAttr(val);
+    break;
     // Ignore options that were added but are unknown.
   }
   return CompilerSuccess;
@@ -1646,6 +1685,12 @@ void clearCompilerOption(const OptionKind kind) {
   case OptionKind::Verbose:
     clearVerboseOption();
     break;
+  case OptionKind::LLVMTargetCPU:
+    clearLLVMTargetCPU();
+    break;
+  case OptionKind::LLVMTargetAttr:
+    clearLLVMTargetAttr();
+    break;
     // Ignore options that were added but are unknown.
   }
 }
@@ -1680,6 +1725,10 @@ std::string getCompilerOption(const OptionKind kind) {
     return getModelTag();
   case OptionKind::Verbose:
     return getVerboseOption();
+  case OptionKind::LLVMTargetCPU:
+    return llvmMcpu.empty() ? "" : "--llvm-mcpu=" + llvmMcpu;
+  case OptionKind::LLVMTargetAttr:
+    return llvmMattr.empty() ? "" : "--llvm-mattr=" + llvmMattr;
   }
   return std::string();
 }

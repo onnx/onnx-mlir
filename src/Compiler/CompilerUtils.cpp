@@ -371,6 +371,7 @@ static int genLLVMBitcode(const mlir::OwningOpRef<ModuleOp> &module,
              .appendStr(getTargetTripleOption())
              .appendStr(getTargetArchOption(/*forLLVM toolchain*/ true))
              .appendStr(getTargetCPUOption(/*forLLVM*/ true))
+             .appendStr(getLLVMTargetAttrOption())
              .appendList(getXoptOption())
              .appendList(getLLVMOptions())
              .appendList({"-o", optimizedBitcodeNameWithExt})
@@ -405,6 +406,7 @@ static int genModelObject(
              .appendStr(getTargetTripleOption())
              .appendStr(getTargetArchOption(/*LLVM toolchain*/ true))
              .appendStr(getTargetCPUOption(/*LLVM*/ true))
+             .appendStr(getLLVMTargetAttrOption())
              .appendList(getXllcOption())
              .appendList(getLLVMOptions())
              .appendStr("-filetype=obj")
@@ -911,9 +913,10 @@ static std::string getDataLayout(const Location &loc) {
   llvm::TargetOptions ops;
   std::string mcpuForLLVMToolchain = getTargetCPUOption(
       /*forLLVM*/ true, /*cpu only*/ true);
-  auto targetMachine = std::unique_ptr<llvm::TargetMachine>{
-      LLVMTarget.createTargetMachine(llvm::Triple(mtriple),
-          mcpuForLLVMToolchain, "" /*features*/, ops, std::nullopt)};
+  auto targetMachine =
+      std::unique_ptr<llvm::TargetMachine>{LLVMTarget.createTargetMachine(
+          llvm::Triple(mtriple), mcpuForLLVMToolchain,
+          getLLVMTargetAttrOption(/*attrOnly*/ true), ops, std::nullopt)};
   if (!targetMachine) {
     emitError(loc, "failed to create target machine");
     return nullptr;

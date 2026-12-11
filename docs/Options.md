@@ -18,3 +18,12 @@ Command-line options should be placed in `src/Compiler/CompilerOptions.cpp` and 
 
 ## Define an option local to a transformation
 Use MLIR's Pass Options to configure passes.
+
+## Target options: `--march`, `--llvm-mcpu`, `--llvm-mattr`
+`--march` selects the target for the whole compilation. It drives onnx-mlir's own decisions (vector and cost models, NNPA level) and the CPU that is given to LLVM's `opt` and `llc`. The CPU given to LLVM is derived from it. On IBM Z it is the arch level, capped at `arch14`: z17 code from this LLVM ran slower than z16 code on z17, so `--march=z17` generates `arch14` code in LLVM while onnx-mlir still targets z17. On x86 and Apple silicon it is the CPU named by `--march` (e.g. `znver3`, `apple-m4`), unless `--mcpu` is set.
+
+Two options change only what LLVM receives, leaving onnx-mlir's decisions on `--march`:
+- `--llvm-mcpu=<cpu>` replaces the derived CPU, including the IBM Z cap. For example, `--march=z17 --llvm-mcpu=arch15` measures arch15 code generation, and `--march=apple-m4 --llvm-mcpu=apple-m1` builds code that runs on an M1.
+- `--llvm-mattr=<features>` adds LLVM target features, as for the `--mattr` option of `opt` and `llc` (e.g. `--llvm-mattr=-neon`). onnx-mlir still vectorizes for `--march`, so removing a vector feature makes LLVM scalarize that code.
+
+Both also set the data layout of the module. Use `-v` to see the `opt` and `llc` commands with their `--mcpu` and `--mattr`.
