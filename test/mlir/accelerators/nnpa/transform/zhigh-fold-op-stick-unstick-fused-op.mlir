@@ -2,8 +2,7 @@
 
 // Tests for the extended layout transform patterns using the default (fused-op)
 // configuration.  The pass wraps the layout-transform chain in an onnx.Fused
-// region instead of emitting the hardcoded zhigh.ExtendedLayoutTransform op.
-// Compare with zhigh-fold-op-stick-unstick.mlir which uses --disable-fused-op.
+// region.
 
 // -----
 
@@ -59,7 +58,6 @@ func.func @pattern_extended_layout_transform_v1(%arg0: tensor<3x?x2048xf32>, %ar
 // CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_2_]], [[VAR_1_]], [[VAR_4_]], [[VAR_3_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
 // CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[VAR_11_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<96x?x64xf32>, tensor<4xi64>) -> tensor<3x32x?x64xf32>
 // CHECK:           return [[VAR_13_]] : tensor<3x32x?x64xf32>
-// CHECK-NOT:       "zhigh.ExtendedLayoutTransform"
 // CHECK:           }
 }
 
@@ -99,7 +97,6 @@ func.func @pattern_extended_layout_transform_v3(%arg0: tensor<3x?x2048xf32>, %ar
 // CHECK:           onnx.Yield
 // Verify return uses fused op output directly:
 // CHECK:           return [[VAR_4_]] : tensor<3x8x?x64xf32>
-// CHECK-NOT:       "zhigh.ExtendedLayoutTransform"
 // CHECK:           }
 }
 
@@ -130,7 +127,6 @@ func.func @pattern_extended_layout_transform_32(%arg0: tensor<24x7x32xf16, #zhig
 // CHECK:           onnx.Yield
 // CHECK:           reshapeMergeAxis = 2 : i64, reshapeSplitAxis = 0 : i64, reshapeSplitFactor = 12 : i64, transposePattern = [0, 2, 1, 3]
 // CHECK:           return [[VAR_0_]] : tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>>
-// CHECK-NOT:       "zhigh.ExtendedLayoutTransform"
 // CHECK:           }
 }
 
