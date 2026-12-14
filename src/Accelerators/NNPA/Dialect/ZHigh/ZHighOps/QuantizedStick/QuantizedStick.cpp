@@ -174,12 +174,13 @@ public:
     auto unstickOp = input.getDefiningOp<ZHighUnstickOp>();
     if (!unstickOp)
       return failure();
-    // Stickified input's layout is 3D, 2DS or 3DS.
+    // Stickified input's layout is 3D or 3DS. Not 2DS: the min/max of the
+    // lowering reads the input with the compiler generated stick code, which
+    // does not support 2DS.
     Value stickInput = unstickOp.getIn();
     StringAttr stickLayout =
         getZTensorLayoutAttr(rewriter, stickInput.getType());
     if (!(stickLayout.getValue().equals_insensitive("3D") ||
-            stickLayout.getValue().equals_insensitive("2DS") ||
             stickLayout.getValue().equals_insensitive("3DS")))
       return failure();
     // Match layout.

@@ -726,7 +726,8 @@ struct ZHighToZLowQuantizedStickOpLowering : public ConversionPattern {
         if (xIsZTensorOfDLF16) {
           // Call will test that we can handle the specific xLayout.
           emitDynamicQuantizationLinearMinMaxFromStickifiedInput(rewriter, loc,
-              op, X, xLayout, inputMin, inputMax, enableSIMD, enableParallel);
+              op, op->getOperand(0), X, xLayout, inputMin, inputMax, enableSIMD,
+              enableParallel);
         } else {
           // Proceed with computing min/max using normal tensor of normal types.
           assert(xLayout == nullptr && "expected no layout");

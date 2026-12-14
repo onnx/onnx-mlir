@@ -44,6 +44,9 @@ using StickTailFn = std::function<void(const KrnlBuilder &b,
 // sticks, a sub-range always starts on a stick boundary: only the last stick
 // of the innermost dim may be partial, and it is detected against E1, not
 // against tiledUbs.
+// The outer loops are Krnl loops, unless useSCFLoops is set: SCF loops are
+// needed when the bounds are not affine, e.g. a thread's sub-range computed by
+// an explicit parallel loop.
 // For each stick, beforeStickLoop is called, then processVector for each
 // archVL vector of a full stick, unrolled unrollVL times. A partial stick
 // calls processVector for each full archVL vector, and then processTail for
@@ -52,9 +55,9 @@ using StickTailFn = std::function<void(const KrnlBuilder &b,
 // processTail is never called.
 void IterateOverSticks(const KrnlBuilder &kb, mlir::Operation *op,
     DimsExpr &tiledLbs, DimsExpr &tiledUbs, IndexExpr E1, int64_t unrollVL,
-    bool enableParallel, const WorkMix &workPerStick, bool writePastBounds,
-    StickBeforeLoopFn beforeStickLoop, StickVectorFn processVector,
-    StickTailFn processTail);
+    bool enableParallel, bool useSCFLoops, const WorkMix &workPerStick,
+    bool writePastBounds, StickBeforeLoopFn beforeStickLoop,
+    StickVectorFn processVector, StickTailFn processTail);
 
 // By definition of the conversion from dlf16 to f32, vecOfF32Vals should always
 // contain pairs of vectors.
@@ -84,13 +87,14 @@ void IterateOverStickInputData(const BUILDER &b, mlir::Operation *op,
     ContiguousVectorOfF32IterateBodyFn processVectorOfF32Vals,
     ScalarF32IterateBodyFn processScalarF32Val);
 
-// Compute min/max from stickified input. Currently support 2DS, 3D, 3DS,
-// 4D formats.
+// Compute min/max from stickified input. Supports the layouts of the compiler
+// generated stick code (2D, 3D, 3DS, 4D, NHWC). inputTensor is the original
+// (tensor) input, used to identify its zTensor layout; input is its memref.
 void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
     mlir::ConversionPatternRewriter &rewriter, mlir::Location loc,
-    mlir::Operation *op, mlir::Value input, mlir::StringAttr inputLayout,
-    mlir::Value &inputMin, mlir::Value &inputMax, bool enableSIMD,
-    bool enableParallel);
+    mlir::Operation *op, mlir::Value inputTensor, mlir::Value input,
+    mlir::StringAttr inputLayout, mlir::Value &inputMin, mlir::Value &inputMax,
+    bool enableSIMD, bool enableParallel);
 
 } // namespace onnx_mlir
 

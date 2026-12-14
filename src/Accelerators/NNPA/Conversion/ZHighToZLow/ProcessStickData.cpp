@@ -49,8 +49,8 @@ namespace onnx_mlir {
 // Implementation of quantize helper function.
 void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
     ConversionPatternRewriter &rewriter, Location loc, Operation *op,
-    Value input, StringAttr inputLayout, Value &inputMin, Value &inputMax,
-    bool enableSIMD, bool enableParallel) {
+    Value inputTensor, Value input, StringAttr inputLayout, Value &inputMin,
+    Value &inputMax, bool enableSIMD, bool enableParallel) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
       MathBuilder, MemRefBuilder, VectorBuilder>;
   MDBuilder create(rewriter, loc);
@@ -115,64 +115,112 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
     create.vec.storeIE(splatMaxInit, maxTmp, {offset});
   }
 
-  // Reduction into these temps.
+  // Reduction into these temps. Each thread t iterates over its own sub-range
+  // of the sticks, and reduces into its own slots of minTmp/maxTmp, starting
+  // at t * tmpSizePerThread: one 4xf32 slot per unrolled vector.
+  int64_t d1 = rank - 1;
+  int64_t stickLen = UnifiedStickSupport::stickLen;
+  // Loop bounds over the sticks: the innermost bound counts sticks. The
+  // threads split only an outer dim (parId < d1), so each sub-range starts on
+  // a stick boundary.
+  DimsExpr tiledLbs = lbs;
+  DimsExpr tiledUbs = ubs;
+  tiledUbs[d1] = ubs[d1].ceilDiv(LitIE(stickLen));
+  // Lane indices of the high and low halves of an archVL vector, used to mask
+  // the lanes past the end of the innermost dim in the tail.
+  Value laneIdxHigh = arith::ConstantOp::create(rewriter, loc,
+      DenseElementsAttr::get(vec4xF32Type, ArrayRef<float>{0, 1, 2, 3}));
+  Value laneIdxLow = arith::ConstantOp::create(rewriter, loc,
+      DenseElementsAttr::get(vec4xF32Type, ArrayRef<float>{4, 5, 6, 7}));
+  Value splatPosInf =
+      create.vec.broadcast(vec4xF32Type, create.math.positiveInf(f32Type));
+  Value splatNegInf =
+      create.vec.broadcast(vec4xF32Type, create.math.negativeInf(f32Type));
+
   IndexExpr tNum = LitIE(threadNum);
   // Explicitly parallel loop: tid, and lb/ub associated with this tid.
-  create.krnl.forExplicitParallelLoopIE(lbs[parId], ubs[parId], tNum,
+  create.krnl.forExplicitParallelLoopIE(tiledLbs[parId], tiledUbs[parId], tNum,
       [&](const KrnlBuilder &ck, ValueRange loopInd) {
         // loopInd: threadId, lb, ub.
         IndexExprScope scope(ck);
+        MDBuilder create(ck);
         IndexExpr t = DimIE(loopInd[0]);
-        DimsExpr currDims = DimListIE(dims);
         // Reduce lbs, ubs for parallel region, if any.
-        DimsExpr currLbs = DimListIE(lbs);
-        DimsExpr currUbs = DimListIE(ubs);
+        DimsExpr currLbs = DimListIE(tiledLbs);
+        DimsExpr currUbs = DimListIE(tiledUbs);
         // In sequential cases (threadNum ==1, loopInd[1,2]== orig lb,ub).
         currLbs[parId] = SymIE(loopInd[1]);
         currUbs[parId] = SymIE(loopInd[2]);
-        // Cannot use krnl because we may not have affine bounds.
-        SCFBuilder sb(ck);
-        IterateOverStickInputData<SCFBuilder>(
-            sb, op, currLbs, currUbs, currDims, inputLayout, input, nullptr,
-            unrollVL, /*enableParallel*/ false,
-            /*prefetch, disable as it causes issue with affine*/ false,
-            [&](const KrnlBuilder &b, SmallVectorImpl<Value> &vecOf4xF32Vals,
-                DimsExpr &loopIndices) {
-              MDBuilder create(b);
-              int64_t size = vecOf4xF32Vals.size();
-              assert((size == 2 || size == 2 * unrollVL) && "unexpected size");
-              // Since all threads share the same tmpMin/Max, needs to offset by
-              // t * <size for one thread>.
-              IndexExpr threadOffset = SymIE(t) * tmpSizePerThread;
-              size = size / 2; // handle pairs of 2, so size=1 or unrollVL.
-              for (int i = 0; i < size; ++i) {
-                Value val0 = vecOf4xF32Vals[2 * i];
-                Value val1 = vecOf4xF32Vals[2 * i + 1];
-                // Load appropriate tmp, compute min/max, store in tmp.
-                IndexExpr offset = threadOffset + LitIE(4 * i);
-                Value currMin =
-                    create.vec.loadIE(vec4xF32Type, minTmp, {offset});
-                Value currMax =
-                    create.vec.loadIE(vec4xF32Type, maxTmp, {offset});
-                currMin = create.math.min(currMin, val0);
-                currMax = create.math.max(currMax, val0);
-                currMin = create.math.min(currMin, val1);
-                currMax = create.math.max(currMax, val1);
-                create.vec.storeIE(currMin, minTmp, {offset});
-                create.vec.storeIE(currMax, maxTmp, {offset});
-              }
-            },
-            [&](const KrnlBuilder &b, Value scalarF32Val,
-                DimsExpr &loopIndices) {
-              MDBuilder create(b);
-              Value currMin = create.krnl.loadIE(minTmp, {zero});
-              Value currMax = create.krnl.loadIE(maxTmp, {zero});
-              currMin = create.math.min(currMin, scalarF32Val);
-              currMax = create.math.max(currMax, scalarF32Val);
-              create.krnl.storeIE(currMin, minTmp, {zero});
-              create.krnl.storeIE(currMax, maxTmp, {zero});
-            }); // Iterate over stick.
-      });       // Explicit parallel loop (sequential if threadNum==1).
+        IndexExpr E1 = SymIE(dims[d1]);
+        // Input reference: a stick read. Saturation is irrelevant for reads.
+        UnifiedStickSupport inputUSS(create.krnl, inputTensor, input,
+            /*read*/ true, /*write*/ false, /*disableSaturation*/ true);
+
+        // Update this thread's min/max slot `slot` with the 8 values in
+        // (minHigh, minLow) for the min and (maxHigh, maxLow) for the max.
+        auto reduceIntoSlot = [&](const KrnlBuilder &b, int64_t slot,
+                                  Value minHigh, Value minLow, Value maxHigh,
+                                  Value maxLow) {
+          MDBuilder create(b);
+          IndexExpr offset = SymIE(t) * tmpSizePerThread + LitIE(4 * slot);
+          Value currMin = create.vec.loadIE(vec4xF32Type, minTmp, {offset});
+          Value currMax = create.vec.loadIE(vec4xF32Type, maxTmp, {offset});
+          currMin = create.math.min(currMin, minHigh);
+          currMax = create.math.max(currMax, maxHigh);
+          currMin = create.math.min(currMin, minLow);
+          currMax = create.math.max(currMax, maxLow);
+          create.vec.storeIE(currMin, minTmp, {offset});
+          create.vec.storeIE(currMax, maxTmp, {offset});
+        };
+
+        // Before the stick loop: compute the stick offset.
+        StickBeforeLoopFn beforeStickLoop = [&](const KrnlBuilder &b,
+                                                DimsExpr &outerIndices) {
+          MDBuilder create(b);
+          inputUSS.beforeStickLoop(create.krnl, outerIndices);
+        };
+
+        // One full archVL vector: reduce into the slot of its unroll index.
+        StickVectorFn processVector = [&](const KrnlBuilder &b,
+                                          IndexExpr offsetWithinStick,
+                                          int64_t offsetWithinVector) {
+          MDBuilder create(b);
+          inputUSS.beforeCompute(
+              create.krnl, offsetWithinStick, offsetWithinVector);
+          Value high, low;
+          inputUSS.get4xF32Vals(high, low);
+          reduceIntoSlot(create.krnl, offsetWithinVector, high, low, high, low);
+        };
+
+        // Last < archVL values: load a full vector (it stays within the
+        // stick), and replace the lanes at or past remainingScalarValues by
+        // the identity of the reduction (+inf for min, -inf for max), so that
+        // the padding of the stick is ignored.
+        StickTailFn processTail = [&](const KrnlBuilder &b,
+                                      DimsExpr &outerIndices, IndexExpr lastL,
+                                      IndexExpr remainingScalarValues) {
+          MDBuilder create(b);
+          inputUSS.beforeCompute(create.krnl, lastL, 0);
+          Value high, low;
+          inputUSS.get4xF32Vals(high, low);
+          Value remaining =
+              create.math.cast(f32Type, remainingScalarValues.getValue());
+          Value splatRemaining = create.vec.broadcast(vec4xF32Type, remaining);
+          Value isValidHigh = create.math.lt(laneIdxHigh, splatRemaining);
+          Value isValidLow = create.math.lt(laneIdxLow, splatRemaining);
+          Value minHigh = create.math.select(isValidHigh, high, splatPosInf);
+          Value minLow = create.math.select(isValidLow, low, splatPosInf);
+          Value maxHigh = create.math.select(isValidHigh, high, splatNegInf);
+          Value maxLow = create.math.select(isValidLow, low, splatNegInf);
+          reduceIntoSlot(create.krnl, 0, minHigh, minLow, maxHigh, maxLow);
+        };
+
+        // Bounds of the sub-range are not affine: use SCF loops.
+        IterateOverSticks(create.krnl, op, currLbs, currUbs, E1, unrollVL,
+            /*enableParallel*/ false, /*useSCFLoops*/ true, WorkMix(),
+            /*writePastBounds*/ false, beforeStickLoop, processVector,
+            processTail);
+      }); // Explicit parallel loop (sequential if threadNum==1).
 
   // Now we have all the partial min/max inside the minTmp/maxTmp: reduce each
   // vectors with each others. Main thread reduces all the values. Use SIMD of
@@ -203,7 +251,7 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
 
 void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
     DimsExpr &tiledUbs, IndexExpr E1, int64_t unrollVL, bool enableParallel,
-    const WorkMix &workPerStick, bool writePastBounds,
+    bool useSCFLoops, const WorkMix &workPerStick, bool writePastBounds,
     StickBeforeLoopFn beforeStickLoop, StickVectorFn processVector,
     StickTailFn processTail) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
@@ -224,6 +272,8 @@ void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
   IndexExpr litStickLen = LitIE(stickLen);
 
   // Parallel... Should not be turned on when parallelized in the outside.
+  assert(!(enableParallel && useSCFLoops) &&
+         "SCF outer loops are for sub-ranges, which are not parallelized here");
   int64_t parId = 0;
   if (enableParallel) {
     // TODO: may want to check if ub of rank makes sense here.
@@ -265,94 +315,107 @@ void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
   llvm::SmallVector<bool, 4> useParallel(rank, false);
   if (enableParallel)
     useParallel[parId] = true;
-  create.krnl.forLoopsIE(tiledLbs, tiledUbs, steps, useParallel,
-      [&](const KrnlBuilder &b, mlir::ValueRange tiledLoopInd) {
-        IndexExprScope outerScope(b);
-        MDBuilder create(b);
-        DimsExpr tiledOuterIndices = DimListIE(tiledLoopInd);
-        // Computation for accessing data (not tiled, actual indices).
-        DimsExpr outerIndices = tiledOuterIndices;
-        IndexExpr E1Dim = DimIE(E1); // Original upper bound in d1.
-        IndexExpr e1 = outerIndices[d1] = tiledOuterIndices[d1] * litStickLen;
+  // Body of the loops over the sticks, shared by the Krnl and SCF versions.
+  auto loopBody = [&](const DialectBuilder &b, mlir::ValueRange tiledLoopInd) {
+    IndexExprScope outerScope(b);
+    MDBuilder create(b);
+    DimsExpr tiledOuterIndices = DimListIE(tiledLoopInd);
+    // Computation for accessing data (not tiled, actual indices).
+    DimsExpr outerIndices = tiledOuterIndices;
+    IndexExpr E1Dim = DimIE(E1); // Original upper bound in d1.
+    IndexExpr e1 = outerIndices[d1] = tiledOuterIndices[d1] * litStickLen;
 
-        beforeStickLoop(create.krnl, outerIndices);
+    beforeStickLoop(create.krnl, outerIndices);
 
-        // Check if we have a full stick (aka end of stick is not beyond UB).
-        // Always test against E1, the actual end of the innermost dim, and not
-        // against tiledUbs[d1], which may end a sub-range before E1.
-        IndexExpr hasFullStick;
-        if (hasOnly64) {
-          hasFullStick = PredIE(true); // Has only full sicks.
-        } else if (neverHas64) {
-          hasFullStick = PredIE(false); // Doesn't even has 1 stick.
-        } else {
-          IndexExpr isFull = create.krnlIE.isTileFull(e1, litStickLen, E1Dim);
-          hasFullStick = (isFull >= 0);
-        }
-        create.scf.ifThenElse(
-            hasFullStick.getValue(),
-            // If is full, process all 64 values by iterating over totVL
-            // values at a time.
-            [&](const SCFBuilder b) {
-              if (neverHas64)
-                return; // Nothing to do here. Avoid generating dead code.
-              MDBuilder create(b);
-              // Iterate through stick by totVL (aka archVL==8 * unrollVL).
-              create.scf.forLoopIE(litZero, litStickLen, totVL, /*par*/ false,
-                  [&](const SCFBuilder b, mlir::ValueRange loopInd) {
-                    IndexExprScope innerScope(b, &outerScope);
-                    MDBuilder create(b);
-                    IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                    for (int64_t offsetWithinVector = 0;
-                         offsetWithinVector < unrollVL; ++offsetWithinVector)
-                      processVector(
-                          create.krnl, offsetWithinStick, offsetWithinVector);
-                  });
-            },
-            // Else, we don't have a full (64 e1) tile;
-            [&](SCFBuilder b) {
-              if (hasOnly64)
-                return; // Do not generate dead code.
-              MDBuilder create(b);
-              IndexExprScope middleScope(b, &outerScope);
-              IndexExpr tripCount = DimIE(E1Dim) - DimIE(e1);
-              if (!neverHas8) {
-                // Not full 64, process archVL (8) values at a time instead of
-                // TotVL. Note: if we only have multiple of archVL, loop below
-                // will handle all archVL-full as we subtract (archVL-1). Aka
-                // if VL=8 and tripCount = 16, tripCountSimdByVL is 16 - 7
-                // = 9. Thus we iterate over i=0 (val 0..7) & i=8 (val 8..15)
-                // as both are < 9.
-                int64_t correction = archVL - 1;
-                if (writePastBounds) {
-                  // Overwrite is allowed, so if VL=8 and trip count = 16:
-                  // will execute i=0 and i=8 (both full). But if trip count =
-                  // 17, then will execute i=0 (val 0..7) & 8 (val 8..15), and
-                  // i=16 (to compute/save the stick[x,16] single value, but
-                  // overriding stick[x, 17..23] with garbage values).
-                  correction = 0;
-                }
-                IndexExpr tripCountSimdByVL = tripCount - correction;
-                create.scf.forLoopIE(litZero, tripCountSimdByVL, archVL,
-                    /*par*/ false, [&](SCFBuilder b, mlir::ValueRange loopInd) {
-                      IndexExprScope innerScope(b, &middleScope);
-                      MDBuilder create(b);
-                      IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                      processVector(create.krnl, offsetWithinStick,
-                          /*no unroll here*/ 0);
-                    });
-              }
-              if (!hasOnly8) {
-                // Deal with the last < ArchVL=8 values.
-                // Can use E1 instead of trip count as trip count substract
-                // multiple of 64 to E1, and 64 % (archVal=8) = 0.
-                IndexExpr remainingScalarValues = DimIE(E1Dim) % archVL;
-                IndexExpr lastL = tripCount - remainingScalarValues;
-                processTail(
-                    create.krnl, outerIndices, lastL, remainingScalarValues);
-              }
-            });
-      });
+    // Check if we have a full stick (aka end of stick is not beyond UB).
+    // Always test against E1, the actual end of the innermost dim, and not
+    // against tiledUbs[d1], which may end a sub-range before E1.
+    IndexExpr hasFullStick;
+    if (hasOnly64) {
+      hasFullStick = PredIE(true); // Has only full sicks.
+    } else if (neverHas64) {
+      hasFullStick = PredIE(false); // Doesn't even has 1 stick.
+    } else {
+      IndexExpr isFull = create.krnlIE.isTileFull(e1, litStickLen, E1Dim);
+      hasFullStick = (isFull >= 0);
+    }
+    create.scf.ifThenElse(
+        hasFullStick.getValue(),
+        // If is full, process all 64 values by iterating over totVL
+        // values at a time.
+        [&](const SCFBuilder b) {
+          if (neverHas64)
+            return; // Nothing to do here. Avoid generating dead code.
+          MDBuilder create(b);
+          // Iterate through stick by totVL (aka archVL==8 * unrollVL).
+          create.scf.forLoopIE(litZero, litStickLen, totVL, /*par*/ false,
+              [&](const SCFBuilder b, mlir::ValueRange loopInd) {
+                IndexExprScope innerScope(b, &outerScope);
+                MDBuilder create(b);
+                IndexExpr offsetWithinStick = DimIE(loopInd[0]);
+                for (int64_t offsetWithinVector = 0;
+                     offsetWithinVector < unrollVL; ++offsetWithinVector)
+                  processVector(
+                      create.krnl, offsetWithinStick, offsetWithinVector);
+              });
+        },
+        // Else, we don't have a full (64 e1) tile;
+        [&](SCFBuilder b) {
+          if (hasOnly64)
+            return; // Do not generate dead code.
+          MDBuilder create(b);
+          IndexExprScope middleScope(b, &outerScope);
+          IndexExpr tripCount = DimIE(E1Dim) - DimIE(e1);
+          if (!neverHas8) {
+            // Not full 64, process archVL (8) values at a time instead of
+            // TotVL. Note: if we only have multiple of archVL, loop below
+            // will handle all archVL-full as we subtract (archVL-1). Aka
+            // if VL=8 and tripCount = 16, tripCountSimdByVL is 16 - 7
+            // = 9. Thus we iterate over i=0 (val 0..7) & i=8 (val 8..15)
+            // as both are < 9.
+            int64_t correction = archVL - 1;
+            if (writePastBounds) {
+              // Overwrite is allowed, so if VL=8 and trip count = 16:
+              // will execute i=0 and i=8 (both full). But if trip count =
+              // 17, then will execute i=0 (val 0..7) & 8 (val 8..15), and
+              // i=16 (to compute/save the stick[x,16] single value, but
+              // overriding stick[x, 17..23] with garbage values).
+              correction = 0;
+            }
+            IndexExpr tripCountSimdByVL = tripCount - correction;
+            create.scf.forLoopIE(litZero, tripCountSimdByVL, archVL,
+                /*par*/ false, [&](SCFBuilder b, mlir::ValueRange loopInd) {
+                  IndexExprScope innerScope(b, &middleScope);
+                  MDBuilder create(b);
+                  IndexExpr offsetWithinStick = DimIE(loopInd[0]);
+                  processVector(create.krnl, offsetWithinStick,
+                      /*no unroll here*/ 0);
+                });
+          }
+          if (!hasOnly8) {
+            // Deal with the last < ArchVL=8 values.
+            // Can use E1 instead of trip count as trip count substract
+            // multiple of 64 to E1, and 64 % (archVal=8) = 0.
+            IndexExpr remainingScalarValues = DimIE(E1Dim) % archVL;
+            IndexExpr lastL = tripCount - remainingScalarValues;
+            processTail(
+                create.krnl, outerIndices, lastL, remainingScalarValues);
+          }
+        });
+  };
+  if (useSCFLoops) {
+    // Bounds that are not affine (e.g. a thread's sub-range computed in an
+    // explicit parallel loop) need SCF loops.
+    create.scf.forLoopsIE(tiledLbs, tiledUbs, steps, useParallel,
+        [&](const SCFBuilder &b, mlir::ValueRange tiledLoopInd) {
+          loopBody(b, tiledLoopInd);
+        });
+  } else {
+    create.krnl.forLoopsIE(tiledLbs, tiledUbs, steps, useParallel,
+        [&](const KrnlBuilder &b, mlir::ValueRange tiledLoopInd) {
+          loopBody(b, tiledLoopInd);
+        });
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -462,8 +525,8 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   };
 
   IterateOverSticks(create.krnl, op, tiledLbs, tiledUbs, E1, unrollVL,
-      enableParallel, workPerStick, writePastBounds, beforeStickLoop,
-      processVector, processTail);
+      enableParallel, /*useSCFLoops*/ false, workPerStick, writePastBounds,
+      beforeStickLoop, processVector, processTail);
 }
 
 // Check that all the input/outputs are float32 without ztensor, or dlf16 with
