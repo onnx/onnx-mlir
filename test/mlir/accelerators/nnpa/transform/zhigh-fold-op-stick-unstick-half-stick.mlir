@@ -1,11 +1,9 @@
-// RUN: onnx-mlir-opt -O3 --march=z16 --maccel=NNPA --test-compiler-opt --fusion-op-stick-unstick="disable-fused-op" %s -split-input-file | FileCheck %s
-// RUN: onnx-mlir-opt -O3 --march=z16 --maccel=NNPA --test-compiler-opt --fusion-op-stick-unstick %s -split-input-file | FileCheck %s --check-prefix=FUSED
+// RUN: onnx-mlir-opt -O3 --march=z16 --maccel=NNPA --fusion-op-stick-unstick="disable-fused-op" %s -split-input-file | FileCheck %s
+// RUN: onnx-mlir-opt -O3 --march=z16 --maccel=NNPA --fusion-op-stick-unstick %s -split-input-file | FileCheck %s --check-prefix=FUSED
 
-// REQUIRES: test-compiler-opt
-
-// Extended layout transform with half sticks (innermost dim of 32), which are
-// only enabled with --test-compiler-opt. CHECK lines cover the hardcoded
-// zhigh.ExtendedLayoutTransform op, FUSED lines the onnx.Fused region.
+// Extended layout transform with half sticks (innermost dim of 32). CHECK lines
+// cover the hardcoded zhigh.ExtendedLayoutTransform op, FUSED lines the
+// onnx.Fused region.
 
 // -----
 
@@ -42,8 +40,7 @@ func.func @test_lt_32_split_transpose_merge_lt(%arg0: tensor<24x7x32xf16, #zhigh
 
 // -----
 
-// Inner dim of 48 is neither a multiple of 64 nor exactly 32: not fused, even
-// with --test-compiler-opt.
+// Inner dim of 48 is neither a multiple of 64 nor exactly 32: not fused.
 
 func.func @test_lt_48_split_transpose_merge_lt_not_fused(%arg0: tensor<24x7x48xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<2x7x576xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
   %s1 = onnx.Constant dense<[2, 12, 7, 48]> : tensor<4xi64>

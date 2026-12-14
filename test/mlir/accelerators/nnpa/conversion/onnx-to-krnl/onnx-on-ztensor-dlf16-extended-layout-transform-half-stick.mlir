@@ -1,9 +1,7 @@
-// RUN: onnx-mlir-opt --march=z17 --maccel=NNPA --test-compiler-opt --convert-onnx-to-krnl --canonicalize %s -split-input-file | FileCheck %s
-
-// REQUIRES: test-compiler-opt
+// RUN: onnx-mlir-opt --march=z17 --maccel=NNPA --convert-onnx-to-krnl --canonicalize %s -split-input-file | FileCheck %s
 
 // Lowering of the extended layout transform with half sticks (innermost dim of
-// 32), which are only enabled with --test-compiler-opt.
+// 32).
 
 // -----
 
