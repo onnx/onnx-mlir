@@ -44,13 +44,6 @@ if (NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type (default Debug)" FORCE)
 endif()
 
-# CMP0116: Ninja generators transform `DEPFILE`s from `add_custom_command()`
-# New in CMake 3.20. https://cmake.org/cmake/help/latest/policy/CMP0116.html
-# Use the same setting as llvm-project
-if (POLICY CMP0116)
-  cmake_policy(SET CMP0116 OLD)
-endif()
-
 # Enable ccache
 # This setup is sufficient for Ninja and Makefiles, but not Xcode
 if (ONNX_MLIR_CCACHE_BUILD)
