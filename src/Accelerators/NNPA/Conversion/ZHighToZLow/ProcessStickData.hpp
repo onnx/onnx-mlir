@@ -16,6 +16,7 @@
 #ifndef ONNX_MLIR_PROCESS_STICK_DATA_H
 #define ONNX_MLIR_PROCESS_STICK_DATA_H
 
+#include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickDataHelper.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZLow/DialectBuilder.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 
@@ -61,31 +62,18 @@ void IterateOverSticks(const KrnlBuilder &kb, mlir::Operation *op,
 
 // By definition of the conversion from dlf16 to f32, vecOfF32Vals should always
 // contain pairs of vectors.
-using ContiguousVectorOfF32IterateBodyFn = std::function<void(
-    const KrnlBuilder &b, mlir::SmallVectorImpl<mlir::Value> &vecOfF32Vals,
-    DimsExpr &loopIndices)>;
-
-using ScalarF32IterateBodyFn = std::function<void(
-    const KrnlBuilder &b, mlir::Value scalarF32Val, DimsExpr &loopIndices)>;
-
-// TODO: eventually this method can be replaced by the one used by elementwise
-// operations.
-
-// Iterate over each values in the input's sticks, processing vectors (of 4 F32)
-// with processVectorOfF32Vals, and scalars (1 F32) with processScalarF32Val, By
-// definition, processVectorOfF32Vals contains either 2 or 2*unrollVL vectors.
-// And processScalarF32Val process only 1 scalar value. Output is only used for
-// prefetching. If output is null, skip output prefetching. In general, we
-// expects lbs={0...0} and ubs=dims. WHen parallelized outside of this loop,
-// then lbs and ubs can reflect the subset of iterations assigned to this
-// thread. Iterations cannot be partitioned on the innermost dim.
-template <class BUILDER>
-void IterateOverStickInputData(const BUILDER &b, mlir::Operation *op,
-    DimsExpr &lbs, DimsExpr &ubs, DimsExpr &dims, mlir::StringAttr layout,
-    mlir::Value input, mlir::Value output, int64_t unrollVL,
-    bool enableParallel, bool enablePrefetch,
-    ContiguousVectorOfF32IterateBodyFn processVectorOfF32Vals,
-    ScalarF32IterateBodyFn processScalarF32Val);
+// Elementwise-style loop over the sticks of the output: stickCS holds the
+// references, any number of reads and exactly one write (the output, stored in
+// alloc, whose dims are outputDims). For each archVL vector,
+// processVectorOfF32Vals computes the output from the read values (see
+// UnifiedStickSupportList::loadComputeStore). Handles partial sticks: with a
+// normal output, the last E1 % archVL values go through a small buffer,
+// allocated outside of the loops' full/partial stick test so that it is hoisted
+// out of the loops (or, when parallel, to the parallel region, per thread).
+void IterateOverStickInputOutput(const KrnlBuilder &kb, mlir::Operation *op,
+    UnifiedStickSupportList &stickCS, mlir::Value alloc, DimsExpr &outputDims,
+    int64_t unrollVL, bool enableParallel, const WorkMix &workPerStick,
+    UnifiedStickSupportList::IterateFctOver4xF32 processVectorOfF32Vals);
 
 // Compute min/max from stickified input. Supports the layouts of the compiler
 // generated stick code (2D, 3D, 3DS, 4D, NHWC). inputTensor is the original
@@ -97,8 +85,5 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
     bool enableSIMD, bool enableParallel);
 
 } // namespace onnx_mlir
-
-// Include template code.
-#include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickData.hpp.inc"
 
 #endif

@@ -12,7 +12,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/ADT/BitVector.h"
 #include "llvm/Support/Debug.h"
 
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickDataHelper.hpp"
@@ -34,9 +33,63 @@ namespace onnx_mlir {
 //===----------------------------------------------------------------------===//
 // UnifiedStickSupport.
 
+/*static*/ UnifiedStickSupport UnifiedStickSupport::read(
+    KrnlBuilder &kb, Value originalVal, Value originalMemRef) {
+  return UnifiedStickSupport(kb, originalVal, originalMemRef, /*read*/ true,
+      /*write*/ false, /*disableSaturation*/ true);
+}
+
+/*static*/ UnifiedStickSupport UnifiedStickSupport::write(KrnlBuilder &kb,
+    Value originalVal, Value originalMemRef, bool disableSaturation) {
+  return UnifiedStickSupport(kb, originalVal, originalMemRef, /*read*/ false,
+      /*write*/ true, disableSaturation);
+}
+
+/*static*/ UnifiedStickSupport UnifiedStickSupport::readWrite(KrnlBuilder &kb,
+    Value originalVal, Value originalMemRef, bool disableSaturation) {
+  return UnifiedStickSupport(kb, originalVal, originalMemRef, /*read*/ true,
+      /*write*/ true, disableSaturation);
+}
+
+/*static*/ UnifiedStickSupport UnifiedStickSupport::read(
+    KrnlBuilder &kb, Value memRef, StringAttr stickLayout) {
+  return UnifiedStickSupport(kb, memRef, stickLayout, /*read*/ true,
+      /*write*/ false, /*disableSaturation*/ true);
+}
+
+/*static*/ UnifiedStickSupport UnifiedStickSupport::write(KrnlBuilder &kb,
+    Value memRef, StringAttr stickLayout, bool disableSaturation) {
+  return UnifiedStickSupport(kb, memRef, stickLayout, /*read*/ false,
+      /*write*/ true, disableSaturation);
+}
+
 void UnifiedStickSupport::init(KrnlBuilder &kb, mlir::Value originalVal,
     mlir::Value originalMemRef, bool isRead, bool isWrite,
     bool disableSaturation) {
+  // The zTensor layout, if any, is in the type of the original tensor.
+  bool isStickRef = zhigh::isZTensor(originalVal.getType());
+  bool isSupportedLayout =
+      isStickRef && zhigh::supportedLayoutForCompilerGeneratedStickUnstick(
+                        originalVal, /*support NHWC*/ true);
+  initImpl(kb, originalVal, originalMemRef, isRead, isWrite, disableSaturation,
+      isStickRef, isSupportedLayout);
+}
+
+void UnifiedStickSupport::initWithLayout(KrnlBuilder &kb, mlir::Value memRef,
+    mlir::StringAttr stickLayout, bool isRead, bool isWrite,
+    bool disableSaturation) {
+  // The memref type does not carry the zTensor layout: it is given.
+  bool isStickRef = stickLayout != nullptr;
+  bool isSupportedLayout =
+      isStickRef && zhigh::supportedLayoutForCompilerGeneratedStickUnstick(
+                        stickLayout, /*support NHWC*/ true);
+  initImpl(kb, memRef, memRef, isRead, isWrite, disableSaturation, isStickRef,
+      isSupportedLayout);
+}
+
+void UnifiedStickSupport::initImpl(KrnlBuilder &kb, mlir::Value originalVal,
+    mlir::Value originalMemRef, bool isRead, bool isWrite,
+    bool disableSaturation, bool isStickRef, bool isSupportedLayout) {
   // Check it was not already initialized.
   assert(!isInitialized() && "should not initialize twice");
   // Save values to class.
@@ -58,7 +111,7 @@ void UnifiedStickSupport::init(KrnlBuilder &kb, mlir::Value originalVal,
   int64_t innermostShape = getShape(originalType, -1);
   isBroadcast =
       innermostShape == 1 && !isWrite; // Shape=1, there will be some broadcast.
-  isStick = zhigh::isZTensor(originalType);
+  isStick = isStickRef;
   isBuffer = originalShape.size() == 2 && originalShape[0] == 1 &&
              originalShape[1] == archVL;
   if (isStick && !isBroadcast) {
@@ -67,9 +120,7 @@ void UnifiedStickSupport::init(KrnlBuilder &kb, mlir::Value originalVal,
     // stick along the innermost (C) dim. Its logical shape is NHWC, so the
     // loops and the other references must also be in NHWC order; the
     // NCHW <-> NHWC transpose is done outside, as for zlow.stick/unstick.
-    assert(zhigh::supportedLayoutForCompilerGeneratedStickUnstick(
-               originalVal, /*support NHWC*/ true) &&
-           "unsupported layout");
+    assert(isSupportedLayout && "unsupported layout");
     MultiDialectBuilder<MemRefBuilder> create(kb);
     IndexExpr lit2 = LitIE(2);
     IndexExpr litStickLen = LitIE(stickLen);
@@ -259,25 +310,30 @@ void UnifiedStickSupport::set4xF32Vals(Value highVal, Value lowVal) {
 // UnifiedStickSupportList: higher level support for collection of
 // UnifiedStickSupport.
 
-UnifiedStickSupportList::UnifiedStickSupportList(KrnlBuilder &kb,
-    ValueRange originalVals, ValueRange originalMemRefs,
-    mlir::BitVector isReads, mlir::BitVector isWrites, bool disableSaturation) {
-  init(kb, originalVals, originalMemRefs, isReads, isWrites, disableSaturation);
+int64_t UnifiedStickSupportList::addRead(
+    KrnlBuilder &kb, Value originalVal, Value originalMemRef) {
+  list.push_back(UnifiedStickSupport::read(kb, originalVal, originalMemRef));
+  return list.size() - 1;
 }
 
-void UnifiedStickSupportList::init(KrnlBuilder &kb, ValueRange originalVals,
-    ValueRange originalMemRefs, mlir::BitVector isReads,
-    mlir::BitVector isWrites, bool disableSaturation) {
-  int64_t size = originalVals.size();
-  assert((int)originalMemRefs.size() == size && "bad memref size");
-  assert((int)isReads.size() == size && "bad isRead size");
-  assert((int)isWrites.size() == size && "bad isWrite size");
-  list.clear();
-  for (int64_t i = 0; i < size; ++i) {
-    UnifiedStickSupport uss(kb, originalVals[i], originalMemRefs[i], isReads[i],
-        isWrites[i], disableSaturation);
-    list.emplace_back(uss);
-  }
+int64_t UnifiedStickSupportList::addWrite(KrnlBuilder &kb, Value originalVal,
+    Value originalMemRef, bool disableSaturation) {
+  list.push_back(UnifiedStickSupport::write(
+      kb, originalVal, originalMemRef, disableSaturation));
+  return list.size() - 1;
+}
+
+int64_t UnifiedStickSupportList::addRead(
+    KrnlBuilder &kb, Value memRef, StringAttr stickLayout) {
+  list.push_back(UnifiedStickSupport::read(kb, memRef, stickLayout));
+  return list.size() - 1;
+}
+
+int64_t UnifiedStickSupportList::addWrite(KrnlBuilder &kb, Value memRef,
+    StringAttr stickLayout, bool disableSaturation) {
+  list.push_back(
+      UnifiedStickSupport::write(kb, memRef, stickLayout, disableSaturation));
+  return list.size() - 1;
 }
 
 void UnifiedStickSupportList::beforeStickLoop(

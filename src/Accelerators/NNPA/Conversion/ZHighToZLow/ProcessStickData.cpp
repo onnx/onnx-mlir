@@ -13,12 +13,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/ADT/BitVector.h"
 #include "llvm/Support/Debug.h"
 
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickData.hpp"
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ProcessStickDataHelper.hpp"
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ZHighToZLow.hpp"
+#include "src/Accelerators/NNPA/Dialect/ZHigh/ZHighOps/OpHelper.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZLow/DialectBuilder.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZLow/ZLowOps.hpp"
 #include "src/Compiler/CompilerOptions.hpp"
@@ -153,8 +153,8 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
         currUbs[parId] = SymIE(loopInd[2]);
         IndexExpr E1 = SymIE(dims[d1]);
         // Input reference: a stick read. Saturation is irrelevant for reads.
-        UnifiedStickSupport inputUSS(create.krnl, inputTensor, input,
-            /*read*/ true, /*write*/ false, /*disableSaturation*/ true);
+        UnifiedStickSupport inputUSS =
+            UnifiedStickSupport::read(create.krnl, inputTensor, input);
 
         // Update this thread's min/max slot `slot` with the 8 values in
         // (minHigh, minLow) for the min and (maxHigh, maxLow) for the max.
@@ -423,10 +423,9 @@ void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
 //===----------------------------------------------------------------------===//
 // Process operation with stick inputs/output.
 
-static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
-    ValueRange operands /*converted*/, Value alloc, DimsExpr &outputDims,
-    int64_t unrollVL, bool enableParallel, bool disableSaturation,
-    bool enablePrefetch, const WorkMix &workPerStick,
+void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
+    UnifiedStickSupportList &stickCS, Value alloc, DimsExpr &outputDims,
+    int64_t unrollVL, bool enableParallel, const WorkMix &workPerStick,
     UnifiedStickSupportList::IterateFctOver4xF32 processVectorOfF32Vals) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
       MemRefBuilder, VectorBuilder, SCFBuilder, MathBuilder, ZLowBuilder>;
@@ -437,7 +436,6 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   int64_t rank = outputDims.size();
   int64_t d1 = rank - 1;
   IndexExpr E1 = outputDims[d1];
-  assert(op->getNumResults() == 1 && "handle only 1 output ops");
   int64_t archVL = UnifiedStickSupport::archVL;
   int64_t stickLen = UnifiedStickSupport::stickLen;
   IndexExpr litZero = LitIE(0);
@@ -448,21 +446,16 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   DimsExpr tiledUbs = outputDims;
   tiledUbs[d1] = E1.ceilDiv(LitIE(stickLen));
 
-  int64_t inputNum = op->getNumOperands();
-  SmallVector<Value, 4> originalVals = op->getOperands();
-  originalVals.emplace_back(op->getResult(0)); // Output is at index inputNum.
-  SmallVector<Value, 4> originalMemRefs = operands;
-  originalMemRefs.emplace_back(alloc); // Output is at index inputNum.
-  mlir::BitVector isReads(inputNum + 1, true), isWrites(inputNum + 1, false);
-  isReads[inputNum] = false; // Output is at index inputNum.
-  isWrites[inputNum] = true; // Output is at index inputNum.
-  UnifiedStickSupportList stickCS(create.krnl, originalVals, originalMemRefs,
-      isReads, isWrites, disableSaturation);
-  bool isStickifiedOutput = stickCS.list[inputNum].hasStick();
-
-  if (enablePrefetch) {
-    // TODO: enable prefetch of all in ioMemRefValues, in beforeStickLoop.
+  // The single write reference of the list is the output, stored in alloc.
+  bool isStickifiedOutput = false;
+  int64_t writeNum = 0;
+  for (UnifiedStickSupport &uss : stickCS.list) {
+    if (uss.hasWrite()) {
+      isStickifiedOutput = uss.hasStick();
+      ++writeNum;
+    }
   }
+  assert(writeNum == 1 && "expected exactly one output");
 
   bool writePastBounds = STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput;
   // A tail of fewer than archVL values exists unless E1 is a known multiple of
@@ -472,7 +465,7 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   // Buffer for the partial results of the tail: a [1][8] type can contain up
   // to 7 partial results; the unit first dim matches the rank of the
   // reinterpreted casts.
-  Type outputElementType = getElementType(op->getResult(0).getType());
+  Type outputElementType = getElementType(alloc.getType());
   MemRefType bufferType = mlir::MemRefType::get({1, archVL}, outputElementType);
   Value outputBuffer = nullptr;
 
@@ -674,9 +667,14 @@ struct ONNXElementwiseOpLoweringWithNNPALayout
         WorkMix()
             .addSimd(mix, f32Type, /*len=*/64)
             .addSimd({{GenericOps::MemGop, numSticks}}, f32Type, /*len=*/64);
-    IterateOverStickInputOutput(create.krnl, op, adaptor.getOperands(), alloc,
+    // References: the inputs (read), then the output (write).
+    UnifiedStickSupportList stickCS;
+    for (auto [input, inputMemRef] : llvm::zip(op->getOperands(), operands))
+      stickCS.addRead(create.krnl, input, inputMemRef);
+    stickCS.addWrite(create.krnl, op->getResult(0), alloc, disableSaturation);
+    IterateOverStickInputOutput(create.krnl, op, stickCS, alloc,
         shapeHelper->getOutputDims(), unrollFactor, enableParallel,
-        disableSaturation, true /*prefetch*/, workPerStick, fct);
+        workPerStick, fct);
 
     // replace op.
     rewriter.replaceOp(op, alloc);
@@ -751,14 +749,14 @@ struct FuzedStickUnstickGenericLayerNormaOpLowering
            "expected E1 mod 64 == 0");
 
     // Create Stick mem support for X.
-    UnifiedStickSupport xUSS(create.krnl, lnOp.getX(), xMemRef,
-        /*read only*/ true, false, disableSaturation);
+    UnifiedStickSupport xUSS =
+        UnifiedStickSupport::read(create.krnl, lnOp.getX(), xMemRef);
 
     // Get other info: 1) epsilon as a scalar, 2) scale, and 3) optional bias.
     Value epsilon =
         create.math.constant(elementType, lnOp.getEpsilon().convertToDouble());
-    UnifiedStickSupport scaleUSS(create.krnl, lnOp.getScale(),
-        adaptor.getScale(), /*read only*/ true, false, disableSaturation);
+    UnifiedStickSupport scaleUSS = UnifiedStickSupport::read(
+        create.krnl, lnOp.getScale(), adaptor.getScale());
     UnifiedStickSupport biasUSS;
     // TODO: current additional ONNX op ONNXRMSLayerNormalizationOp has bias;
     // but in opset 24, RMSNormalization is introduced without biased. We
@@ -767,16 +765,16 @@ struct FuzedStickUnstickGenericLayerNormaOpLowering
                   std::is_same<OP_TYPE, ONNXRMSLayerNormalizationOp>::value) {
       // Handle optional bias.
       if (!isNoneValue(lnOp.getB()))
-        biasUSS.init(create.krnl, lnOp.getB(), adaptor.getB(),
-            /*read only*/ true, false, disableSaturation);
+        biasUSS =
+            UnifiedStickSupport::read(create.krnl, lnOp.getB(), adaptor.getB());
     }
 
     // Allocate output: convert and allocate
     Value yMemRef = allocateTraditionalOrZtensor(rewriter, this->typeConverter,
         op, operands, lnOp.getY(), shapeHelper.getOutputDims(0),
         /*does not collapse and write past boundaries, ok to set VL=1 here*/ 1);
-    UnifiedStickSupport yUSS(create.krnl, lnOp.getY(), yMemRef,
-        /*write only*/ false, true, disableSaturation);
+    UnifiedStickSupport yUSS = UnifiedStickSupport::write(
+        create.krnl, lnOp.getY(), yMemRef, disableSaturation);
 
     // This pass does not support mean or inv std dev.
     if constexpr (std::is_same<OP_TYPE, ONNXLayerNormalizationOp>::value)
@@ -931,15 +929,15 @@ struct FuzedStickUnstickGenericLayerNormaOpLowering
         create.vec.store(initVec, redMemRef1, {bb, zero});
         Value redSubview1 =
             create.mem.subview(redMemRef1, {b, 0}, {1, archVL}, {1, 1});
-        redUSS1.init(create.krnl, redSubview1, redSubview1, /*read/write*/ true,
-            true, disableSaturation);
+        redUSS1 = UnifiedStickSupport::readWrite(
+            create.krnl, redSubview1, redSubview1, disableSaturation);
       }
       // Init tmpRed2 as third parameter.
       create.vec.store(initVec, redMemRef2, {bb, zero});
       Value redSubview2 =
           create.mem.subview(redMemRef2, {b, 0}, {1, archVL}, {1, 1});
-      UnifiedStickSupport redUSS2(create.krnl, redSubview2, redSubview2,
-          /*read/write*/ true, true, disableSaturation);
+      UnifiedStickSupport redUSS2 = UnifiedStickSupport::readWrite(
+          create.krnl, redSubview2, redSubview2, disableSaturation);
       // Set list.
       blockedMeanUSSList[b].list = {xUSS, redUSS1, redUSS2};
     });
