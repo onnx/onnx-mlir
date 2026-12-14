@@ -26,6 +26,9 @@ namespace onnx_mlir {
 // not matter here. But broadcasting or not in the innermost dimension must be
 // known at compile time.
 //
+// Supported stick layouts: 2D, 3D, 3DS, 4D, and NHWC. An NHWC reference is
+// handled like 4D, in its own (NHWC) logical shape.
+//
 // Most important: this class expect an external loop that iterates over chunks
 // of 64 values in the innermost dimension (called outer loops), and one loop
 // that iterates by chunks of TotVL within the group of 64 innermost dimension

@@ -198,24 +198,23 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
 //===----------------------------------------------------------------------===//
 
 //===----------------------------------------------------------------------===//
-// Process operation with stick inputs/output.
+// Generic loop nest over the sticks of an iteration space; see the
+// declaration in ProcessStickData.hpp.
 
-static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
-    ValueRange operands /*converted*/, Value alloc, DimsExpr &outputDims,
-    int64_t unrollVL, bool enableParallel, bool disableSaturation,
-    bool enablePrefetch, const WorkMix &workPerStick,
-    UnifiedStickSupportList::IterateFctOver4xF32 processVectorOfF32Vals) {
+void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
+    DimsExpr &tiledUbs, IndexExpr E1, int64_t unrollVL, bool enableParallel,
+    const WorkMix &workPerStick, bool writePastBounds,
+    StickBeforeLoopFn beforeStickLoop, StickVectorFn processVector,
+    StickTailFn processTail) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
       MemRefBuilder, VectorBuilder, SCFBuilder, MathBuilder, ZLowBuilder>;
 
   // Init builder and scopes.
   MDBuilder create(kb);
-  // IndexExprScope initialScope(b);
   //  Get info and check some inputs.
-  int64_t rank = outputDims.size();
+  int64_t rank = tiledLbs.size();
+  assert(rank > 0 && (int64_t)tiledUbs.size() == rank && "bad loop bounds");
   int64_t d1 = rank - 1;
-  IndexExpr E1 = outputDims[d1];
-  assert(op->getNumResults() == 1 && "handle only 1 output ops");
 
   int64_t archVL = UnifiedStickSupport::archVL;
   int64_t stickLen = UnifiedStickSupport::stickLen;
@@ -223,12 +222,6 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   assert(stickLen % totVL == 0 && "bad unrollVL factor");
   IndexExpr litZero = LitIE(0);
   IndexExpr litStickLen = LitIE(stickLen);
-
-  // Create loop iterations. We iterate over E1 as sticks of 64 elements. Lbs
-  // and ubs reflect the iteration over the sticks (tiled data points).
-  DimsExpr tiledLbs(rank, litZero);
-  DimsExpr tiledUbs = outputDims;
-  tiledUbs[d1] = E1.ceilDiv(litStickLen);
 
   // Parallel... Should not be turned on when parallelized in the outside.
   int64_t parId = 0;
@@ -247,25 +240,13 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
       enableParallel = false;
   }
 
-  int64_t inputNum = op->getNumOperands();
-  SmallVector<Value, 4> originalVals = op->getOperands();
-  originalVals.emplace_back(op->getResult(0)); // Output is at index inputNum.
-  SmallVector<Value, 4> originalMemRefs = operands;
-  originalMemRefs.emplace_back(alloc); // Output is at index inputNum.
-  mlir::BitVector isReads(inputNum + 1, true), isWrites(inputNum + 1, false);
-  isReads[inputNum] = false; // Output is at index inputNum.
-  isWrites[inputNum] = true; // Output is at index inputNum.
-  UnifiedStickSupportList stickCS(create.krnl, originalVals, originalMemRefs,
-      isReads, isWrites, disableSaturation);
-  bool isStickifiedOutput = stickCS.list[inputNum].hasStick();
-
   // Predicates used to avoid creating code that is never used.
   bool neverHas64 = E1.isLiteralAndSmallerThan(stickLen);
   bool neverHas8 = E1.isLiteralAndSmallerThan(archVL);
   bool hasOnly64 = E1.isLiteral() && (E1.getLiteral() % stickLen == 0);
   bool hasOnly8 = E1.isLiteral() && (E1.getLiteral() % archVL == 0);
 
-  if (STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput) {
+  if (writePastBounds) {
     // Output is stickified, we can write 8 values for the last iteration no
     // mater what, possibly over-writing values that we are not supposed to
     // write, but we know the memory exists as we always allocate a stick of
@@ -291,25 +272,21 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
         DimsExpr tiledOuterIndices = DimListIE(tiledLoopInd);
         // Computation for accessing data (not tiled, actual indices).
         DimsExpr outerIndices = tiledOuterIndices;
-        IndexExpr E1 = DimIE(outputDims[d1]); // Original upper bound in d1.
+        IndexExpr E1Dim = DimIE(E1); // Original upper bound in d1.
         IndexExpr e1 = outerIndices[d1] = tiledOuterIndices[d1] * litStickLen;
 
-        stickCS.beforeStickLoop(create.krnl, outerIndices);
+        beforeStickLoop(create.krnl, outerIndices);
 
-        if (enablePrefetch) {
-          // TODO: enable prefetch
-          // Prefetch all in ioMemRefValues
-          // create.krnl.prefetchIE(input, outerIndices, /*write*/ false,
-          //    /*locality*/ 1);
-        }
         // Check if we have a full stick (aka end of stick is not beyond UB).
+        // Always test against E1, the actual end of the innermost dim, and not
+        // against tiledUbs[d1], which may end a sub-range before E1.
         IndexExpr hasFullStick;
         if (hasOnly64) {
           hasFullStick = PredIE(true); // Has only full sicks.
         } else if (neverHas64) {
           hasFullStick = PredIE(false); // Doesn't even has 1 stick.
         } else {
-          IndexExpr isFull = create.krnlIE.isTileFull(e1, litStickLen, E1);
+          IndexExpr isFull = create.krnlIE.isTileFull(e1, litStickLen, E1Dim);
           hasFullStick = (isFull >= 0);
         }
         create.scf.ifThenElse(
@@ -328,9 +305,8 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                     IndexExpr offsetWithinStick = DimIE(loopInd[0]);
                     for (int64_t offsetWithinVector = 0;
                          offsetWithinVector < unrollVL; ++offsetWithinVector)
-                      stickCS.loadComputeStore(create.krnl,
-                          processVectorOfF32Vals, offsetWithinStick,
-                          offsetWithinVector);
+                      processVector(
+                          create.krnl, offsetWithinStick, offsetWithinVector);
                   });
             },
             // Else, we don't have a full (64 e1) tile;
@@ -339,7 +315,7 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                 return; // Do not generate dead code.
               MDBuilder create(b);
               IndexExprScope middleScope(b, &outerScope);
-              IndexExpr tripCount = DimIE(E1) - DimIE(e1);
+              IndexExpr tripCount = DimIE(E1Dim) - DimIE(e1);
               if (!neverHas8) {
                 // Not full 64, process archVL (8) values at a time instead of
                 // TotVL. Note: if we only have multiple of archVL, loop below
@@ -348,7 +324,7 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                 // = 9. Thus we iterate over i=0 (val 0..7) & i=8 (val 8..15)
                 // as both are < 9.
                 int64_t correction = archVL - 1;
-                if (STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput) {
+                if (writePastBounds) {
                   // Overwrite is allowed, so if VL=8 and trip count = 16:
                   // will execute i=0 and i=8 (both full). But if trip count =
                   // 17, then will execute i=0 (val 0..7) & 8 (val 8..15), and
@@ -362,53 +338,123 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                       IndexExprScope innerScope(b, &middleScope);
                       MDBuilder create(b);
                       IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                      stickCS.loadComputeStore(create.krnl,
-                          processVectorOfF32Vals, offsetWithinStick,
+                      processVector(create.krnl, offsetWithinStick,
                           /*no unroll here*/ 0);
                     });
               }
               if (!hasOnly8) {
-                // Deal with the last < ArchVL=8 values: compute f32 using
-                // simd. IndexExpr remainingScalarValues = tripCount % archVL;
-
+                // Deal with the last < ArchVL=8 values.
                 // Can use E1 instead of trip count as trip count substract
                 // multiple of 64 to E1, and 64 % (archVal=8) = 0.
-                IndexExpr remainingScalarValues = DimIE(E1) % archVL;
+                IndexExpr remainingScalarValues = DimIE(E1Dim) % archVL;
                 IndexExpr lastL = tripCount - remainingScalarValues;
-                IndexExpr innerIndexPlusLastL = DimIE(e1) + lastL;
-                // Need a buffer to store partial results (less than 8) for
-                // last iterations. Use a type of [1][8] so that it can
-                // contain up to 7 partial results. Use a unit first dim to
-                // match the rank of the reinterpreted casts.
-                Type outputElementType =
-                    getElementType(op->getResult(0).getType());
-                MemRefType bufferType =
-                    mlir::MemRefType::get({1, archVL}, outputElementType);
-                Value outputBuffer = create.mem.alignedAlloc(bufferType);
-
-                // Compute results and store into output buffer.
-                // Buffer holds original or stickified (normalized) results
-                // depending on the output type.
-                stickCS.loadComputeStore(create.krnl, processVectorOfF32Vals,
-                    lastL, /* unroll */ 0, outputBuffer);
-                // Scalar store of buffer values.
-                create.scf.forLoopIE(litZero, remainingScalarValues, 1,
-                    /*par*/ false, [&](SCFBuilder b, mlir::ValueRange loopInd) {
-                      IndexExprScope innerScope(b, &middleScope);
-                      MDBuilder create(b);
-                      IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                      Value bufferVal = create.krnl.loadIE(
-                          outputBuffer, {litZero, offsetWithinStick});
-                      // Even if stickified, we don't need simd store, and
-                      // thus we can use the memref format without the view.
-                      DimsExpr innerIndices = DimListIE(outerIndices);
-                      innerIndices[d1] =
-                          DimIE(innerIndexPlusLastL) + offsetWithinStick;
-                      create.krnl.storeIE(bufferVal, alloc, innerIndices);
-                    });
+                processTail(
+                    create.krnl, outerIndices, lastL, remainingScalarValues);
               }
             });
       });
+}
+
+//===----------------------------------------------------------------------===//
+// Process operation with stick inputs/output.
+
+static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
+    ValueRange operands /*converted*/, Value alloc, DimsExpr &outputDims,
+    int64_t unrollVL, bool enableParallel, bool disableSaturation,
+    bool enablePrefetch, const WorkMix &workPerStick,
+    UnifiedStickSupportList::IterateFctOver4xF32 processVectorOfF32Vals) {
+  using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
+      MemRefBuilder, VectorBuilder, SCFBuilder, MathBuilder, ZLowBuilder>;
+
+  // Init builder and scopes.
+  MDBuilder create(kb);
+  //  Get info and check some inputs.
+  int64_t rank = outputDims.size();
+  int64_t d1 = rank - 1;
+  IndexExpr E1 = outputDims[d1];
+  assert(op->getNumResults() == 1 && "handle only 1 output ops");
+  int64_t archVL = UnifiedStickSupport::archVL;
+  int64_t stickLen = UnifiedStickSupport::stickLen;
+  IndexExpr litZero = LitIE(0);
+
+  // Create loop iterations. We iterate over E1 as sticks of 64 elements. Lbs
+  // and ubs reflect the iteration over the sticks (tiled data points).
+  DimsExpr tiledLbs(rank, litZero);
+  DimsExpr tiledUbs = outputDims;
+  tiledUbs[d1] = E1.ceilDiv(LitIE(stickLen));
+
+  int64_t inputNum = op->getNumOperands();
+  SmallVector<Value, 4> originalVals = op->getOperands();
+  originalVals.emplace_back(op->getResult(0)); // Output is at index inputNum.
+  SmallVector<Value, 4> originalMemRefs = operands;
+  originalMemRefs.emplace_back(alloc); // Output is at index inputNum.
+  mlir::BitVector isReads(inputNum + 1, true), isWrites(inputNum + 1, false);
+  isReads[inputNum] = false; // Output is at index inputNum.
+  isWrites[inputNum] = true; // Output is at index inputNum.
+  UnifiedStickSupportList stickCS(create.krnl, originalVals, originalMemRefs,
+      isReads, isWrites, disableSaturation);
+  bool isStickifiedOutput = stickCS.list[inputNum].hasStick();
+
+  if (enablePrefetch) {
+    // TODO: enable prefetch of all in ioMemRefValues, in beforeStickLoop.
+  }
+
+  // Before the stick loop: compute the stick offsets and load broadcast values.
+  StickBeforeLoopFn beforeStickLoop = [&](const KrnlBuilder &b,
+                                          DimsExpr &outerIndices) {
+    MDBuilder create(b);
+    stickCS.beforeStickLoop(create.krnl, outerIndices);
+  };
+
+  // One archVL vector at offsetWithinStick + offsetWithinVector * archVL.
+  StickVectorFn processVector = [&](const KrnlBuilder &b,
+                                    IndexExpr offsetWithinStick,
+                                    int64_t offsetWithinVector) {
+    MDBuilder create(b);
+    stickCS.loadComputeStore(create.krnl, processVectorOfF32Vals,
+        offsetWithinStick, offsetWithinVector);
+  };
+
+  // Last < archVL values, starting at lastL within the stick: compute a full
+  // vector into a buffer, then store only the valid values.
+  StickTailFn processTail = [&](const KrnlBuilder &b, DimsExpr &outerIndices,
+                                IndexExpr lastL,
+                                IndexExpr remainingScalarValues) {
+    MDBuilder create(b);
+    IndexExpr innerIndexPlusLastL = DimIE(outerIndices[d1]) + lastL;
+    // Need a buffer to store partial results (less than 8) for last
+    // iterations. Use a type of [1][8] so that it can contain up to 7 partial
+    // results. Use a unit first dim to match the rank of the reinterpreted
+    // casts.
+    Type outputElementType = getElementType(op->getResult(0).getType());
+    MemRefType bufferType =
+        mlir::MemRefType::get({1, archVL}, outputElementType);
+    Value outputBuffer = create.mem.alignedAlloc(bufferType);
+
+    // Compute results and store into output buffer. Buffer holds original or
+    // stickified (normalized) results depending on the output type.
+    stickCS.loadComputeStore(create.krnl, processVectorOfF32Vals, lastL,
+        /* unroll */ 0, outputBuffer);
+    // Scalar store of buffer values.
+    create.scf.forLoopIE(litZero, remainingScalarValues, 1, /*par*/ false,
+        [&](SCFBuilder b, mlir::ValueRange loopInd) {
+          IndexExprScope innerScope(b);
+          MDBuilder create(b);
+          IndexExpr offsetWithinStick = DimIE(loopInd[0]);
+          Value bufferVal =
+              create.krnl.loadIE(outputBuffer, {litZero, offsetWithinStick});
+          // Even if stickified, we don't need simd store, and thus we can use
+          // the memref format without the view.
+          DimsExpr innerIndices = DimListIE(outerIndices);
+          innerIndices[d1] = DimIE(innerIndexPlusLastL) + offsetWithinStick;
+          create.krnl.storeIE(bufferVal, alloc, innerIndices);
+        });
+  };
+
+  IterateOverSticks(create.krnl, op, tiledLbs, tiledUbs, E1, unrollVL,
+      enableParallel, workPerStick,
+      /*writePastBounds*/ STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput,
+      beforeStickLoop, processVector, processTail);
 }
 
 // Check that all the input/outputs are float32 without ztensor, or dlf16 with

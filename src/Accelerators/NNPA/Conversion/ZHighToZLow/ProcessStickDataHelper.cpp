@@ -63,8 +63,12 @@ void UnifiedStickSupport::init(KrnlBuilder &kb, mlir::Value originalVal,
              originalShape[1] == archVL;
   if (isStick && !isBroadcast) {
     // Overwrite memRefValue as a flattened [2, 64] view.
+    // NHWC is accepted: its zTensor affine map is the same as 4D's, with the
+    // stick along the innermost (C) dim. Its logical shape is NHWC, so the
+    // loops and the other references must also be in NHWC order; the
+    // NCHW <-> NHWC transpose is done outside, as for zlow.stick/unstick.
     assert(zhigh::supportedLayoutForCompilerGeneratedStickUnstick(
-               originalVal, /*support NHWC*/ false) &&
+               originalVal, /*support NHWC*/ true) &&
            "unsupported layout");
     MultiDialectBuilder<MemRefBuilder> create(kb);
     IndexExpr lit2 = LitIE(2);

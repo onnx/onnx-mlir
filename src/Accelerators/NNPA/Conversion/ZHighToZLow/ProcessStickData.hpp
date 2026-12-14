@@ -20,6 +20,42 @@
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 
 namespace onnx_mlir {
+
+// Callbacks of IterateOverSticks. outerIndices are the actual (not tiled)
+// indices of the first value of the current stick.
+// Called once per stick, before the loop within the stick.
+using StickBeforeLoopFn =
+    std::function<void(const KrnlBuilder &b, DimsExpr &outerIndices)>;
+// Process one vector of archVL (8) values, starting at offsetWithinStick +
+// archVL * offsetWithinVector within the current stick.
+using StickVectorFn = std::function<void(const KrnlBuilder &b,
+    IndexExpr offsetWithinStick, int64_t offsetWithinVector)>;
+// Process the last remainingScalarValues (1 to archVL-1) values of the
+// innermost dim, starting at lastL within the current (last) stick.
+using StickTailFn = std::function<void(const KrnlBuilder &b,
+    DimsExpr &outerIndices, IndexExpr lastL, IndexExpr remainingScalarValues)>;
+
+// Generic loop nest over the sticks of an iteration space whose innermost dim
+// has E1 values. The loops iterate over [tiledLbs, tiledUbs), where the
+// innermost bound is counted in sticks of 64 values and all others in values;
+// the whole space is tiledLbs = {0...0} and tiledUbs = {dims[0], ...,
+// ceil(E1/64)}. A caller that runs a sub-range per thread passes its own
+// bounds (and enableParallel = false). Because the innermost bounds count
+// sticks, a sub-range always starts on a stick boundary: only the last stick
+// of the innermost dim may be partial, and it is detected against E1, not
+// against tiledUbs.
+// For each stick, beforeStickLoop is called, then processVector for each
+// archVL vector of a full stick, unrolled unrollVL times. A partial stick
+// calls processVector for each full archVL vector, and then processTail for
+// the last E1 % archVL values, if any. With writePastBounds (stickified
+// output), the last partial vector is also given to processVector, and
+// processTail is never called.
+void IterateOverSticks(const KrnlBuilder &kb, mlir::Operation *op,
+    DimsExpr &tiledLbs, DimsExpr &tiledUbs, IndexExpr E1, int64_t unrollVL,
+    bool enableParallel, const WorkMix &workPerStick, bool writePastBounds,
+    StickBeforeLoopFn beforeStickLoop, StickVectorFn processVector,
+    StickTailFn processTail);
+
 // By definition of the conversion from dlf16 to f32, vecOfF32Vals should always
 // contain pairs of vectors.
 using ContiguousVectorOfF32IterateBodyFn = std::function<void(
