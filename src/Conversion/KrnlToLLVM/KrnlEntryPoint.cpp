@@ -215,8 +215,7 @@ public:
     // refs to corresponding static memory refs.
     // Note that, in the static entry point type signature, output type is a
     // struct but input types are unpacked into a single list of scalar types.
-    auto *staticEntryPointFunc =
-        module.lookupSymbol(staticEntryPointFuncName.lower());
+    auto *staticEntryPointFunc = module.lookupSymbol(staticEntryPointFuncName);
     auto staticEntryPointFuncTy = mlir::cast<LLVM::LLVMFunctionType>(
         mlir::cast<LLVM::LLVMFuncOp>(staticEntryPointFunc).getFunctionType());
     LLVM_DEBUG(llvm::dbgs() << "Static entry point function type: "
@@ -225,7 +224,7 @@ public:
     // MLIR when being converted to LLVM, where memref arguments are converted
     // to pointer-to-struct.
     auto wrappedStaticEntryPointFuncName =
-        "_mlir_ciface_" + staticEntryPointFuncName.lower();
+        "_mlir_ciface_" + staticEntryPointFuncName.str();
     auto *wrappedStaticEntryPointFunc =
         module.lookupSymbol(wrappedStaticEntryPointFuncName);
     assert(wrappedStaticEntryPointFunc &&
