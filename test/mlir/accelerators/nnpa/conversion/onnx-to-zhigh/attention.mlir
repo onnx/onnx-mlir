@@ -220,6 +220,8 @@ func.func @test_attention_not_lowered_large_batch(%q: tensor<512x128x8x64xf32>, 
 // The 3D shapes of the collapsing reshapes are built from onnx.Dim and
 // constants, not from onnx.Shape, so that the collapsed values keep a single
 // use and their dims can be related by DimAnalysis.
+// GROUND-THIS: --compile-args=--march=z17 --additional-test-compile-args=--maccel=NNPA
+// GROUND-THIS: --shape-info=0:2x12x16x32,1:2x12x16x32,2:2x12x16x32,3:2x1x16x16
 func.func @test_attention_collapse_shape_from_dims(%q: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %k: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %v: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %mask: tensor<?x1x?x?xf32> {onnx.dim_params = "0:B,2:S,3:S"}) -> tensor<?x12x?x32xf32> {
   %none = "onnx.NoValue"() {value} : () -> none
   %y, %pk, %pv, %qk = "onnx.Attention"(%q, %k, %v, %mask, %none, %none, %none) <{is_causal = 0 : si64, qk_matmul_output_mode = 0 : si64, scale = 1.000000e+00 : f32, softcap = 0.000000e+00 : f32}> {onnx_node_name = "onnx.Attention_0"} : (tensor<?x12x?x32xf32>, tensor<?x12x?x32xf32>, tensor<?x12x?x32xf32>, tensor<?x1x?x?xf32>, none, none, none) -> (tensor<?x12x?x32xf32>, none, none, none)
