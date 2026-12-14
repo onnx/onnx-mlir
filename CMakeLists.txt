@@ -18,6 +18,19 @@ set(CMAKE_CXX_STANDARD 17)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Apple's linker warns about duplicate libraries, which CMake emits on purpose
+# to resolve circular dependencies between static libraries on ELF platforms.
+# Silence that warning the same way LLVM does (see AddLLVM.cmake), but only
+# with linker versions that support the flag.
+if (APPLE)
+  include(CheckLinkerFlag)
+  check_linker_flag(CXX "-Wl,-no_warn_duplicate_libraries"
+    ONNX_MLIR_LINKER_SUPPORTS_NO_WARN_DUPLICATE_LIBRARIES)
+  if (ONNX_MLIR_LINKER_SUPPORTS_NO_WARN_DUPLICATE_LIBRARIES)
+    add_link_options("-Wl,-no_warn_duplicate_libraries")
+  endif()
+endif()
+
 # On systems that still have legacy lib64 directories (e.g., rhel/fedora,
 # etc.), by default some components (e.g., cmake) install into lib while
 # others (e.g., python) install into lib64.
