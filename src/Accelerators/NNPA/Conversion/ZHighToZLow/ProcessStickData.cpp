@@ -399,11 +399,29 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
     // TODO: enable prefetch of all in ioMemRefValues, in beforeStickLoop.
   }
 
+  bool writePastBounds = STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput;
+  // A tail of fewer than archVL values exists unless E1 is a known multiple of
+  // archVL, or the last partial vector is written past bounds.
+  bool mayHaveTail =
+      !writePastBounds && !(E1.isLiteral() && E1.getLiteral() % archVL == 0);
+  // Buffer for the partial results of the tail: a [1][8] type can contain up
+  // to 7 partial results; the unit first dim matches the rank of the
+  // reinterpreted casts.
+  Type outputElementType = getElementType(op->getResult(0).getType());
+  MemRefType bufferType = mlir::MemRefType::get({1, archVL}, outputElementType);
+  Value outputBuffer = nullptr;
+
   // Before the stick loop: compute the stick offsets and load broadcast values.
+  // Also allocate the tail buffer here, outside of the full/partial stick test:
+  // an alloc inside that scf.if would not be hoisted by buffer-loop-hoisting,
+  // and would be executed for each row. From here, it is hoisted out of all
+  // the loops (sequential), or to the parallel region, one per thread.
   StickBeforeLoopFn beforeStickLoop = [&](const KrnlBuilder &b,
                                           DimsExpr &outerIndices) {
     MDBuilder create(b);
     stickCS.beforeStickLoop(create.krnl, outerIndices);
+    if (mayHaveTail)
+      outputBuffer = create.mem.alignedAlloc(bufferType);
   };
 
   // One archVL vector at offsetWithinStick + offsetWithinVector * archVL.
@@ -421,16 +439,8 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                                 IndexExpr lastL,
                                 IndexExpr remainingScalarValues) {
     MDBuilder create(b);
+    assert(outputBuffer && "expected a tail buffer");
     IndexExpr innerIndexPlusLastL = DimIE(outerIndices[d1]) + lastL;
-    // Need a buffer to store partial results (less than 8) for last
-    // iterations. Use a type of [1][8] so that it can contain up to 7 partial
-    // results. Use a unit first dim to match the rank of the reinterpreted
-    // casts.
-    Type outputElementType = getElementType(op->getResult(0).getType());
-    MemRefType bufferType =
-        mlir::MemRefType::get({1, archVL}, outputElementType);
-    Value outputBuffer = create.mem.alignedAlloc(bufferType);
-
     // Compute results and store into output buffer. Buffer holds original or
     // stickified (normalized) results depending on the output type.
     stickCS.loadComputeStore(create.krnl, processVectorOfF32Vals, lastL,
@@ -452,9 +462,8 @@ static void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
   };
 
   IterateOverSticks(create.krnl, op, tiledLbs, tiledUbs, E1, unrollVL,
-      enableParallel, workPerStick,
-      /*writePastBounds*/ STICK_OUTPUT_WRITE_PAST_BOUNDS && isStickifiedOutput,
-      beforeStickLoop, processVector, processTail);
+      enableParallel, workPerStick, writePastBounds, beforeStickLoop,
+      processVector, processTail);
 }
 
 // Check that all the input/outputs are float32 without ztensor, or dlf16 with
