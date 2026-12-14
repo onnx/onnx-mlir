@@ -58,8 +58,6 @@ typedef enum {
   LLVMFlag,         /* Kind for -mllvm string. */
   ModelTag,         /* Kind for tag string. */
   Verbose,          /* Kind for enabling -v verbose mode (boolean option)*/
-  LLVMTargetCPU,    /* Kind for llvm-mcpu string. */
-  LLVMTargetAttr,   /* Kind for llvm-mattr string. */
 } OptionKind;
 
 typedef enum {
@@ -156,8 +154,6 @@ extern float constantsToFileSingleThreshold;                  // onnx-mlir only
 extern bool VerboseOutput;                                    // onnx-mlir only
 extern std::vector<std::string> Xopt;                         // onnx-mlir only
 extern std::vector<std::string> Xllc;                         // onnx-mlir only
-extern std::string llvmMcpu;                                  // onnx-mlir only
-extern std::string llvmMattr;                                 // onnx-mlir only
 extern std::string mllvm;                                     // onnx-mlir only
 extern std::string instrumentOps;                             // onnx-mlir only
 extern unsigned instrumentControlBits;                        // onnx-mlir only
@@ -251,15 +247,6 @@ void setTargetCPU(const std::string &cpu);
 void clearTargetCPU();
 std::string getTargetCPUOption(
     bool forLLVMToolchain = false, bool cpuOnly = false);
-
-// Support for the LLVM-only cpu (--llvm-mcpu) and features (--llvm-mattr).
-void setLLVMTargetCPU(const std::string &cpu);
-void clearLLVMTargetCPU();
-void setLLVMTargetAttr(const std::string &attr);
-void clearLLVMTargetAttr();
-// The --llvm-mattr features for opt and llc; with attrOnly, the features
-// alone, otherwise prepended with "--mattr=". Empty when not set.
-std::string getLLVMTargetAttrOption(bool attrOnly = false);
 
 int setTargetAccel(const std::string &str);
 void setTargetAccel(const accel::Accelerator::Kind accel);
