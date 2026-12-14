@@ -28,6 +28,11 @@ void *OMCacheAlloc(size_t size) {
   return size == 0 ? NULL : OMHugePageMalloc(size);
 }
 
+void *OMCacheAllocLocal(size_t size, int locality) {
+  (void)locality;
+  return OMCacheAlloc(size);
+}
+
 void OMCacheFree(void *buffer) { free(buffer); }
 
 void OMCacheFreeSized(void *buffer, size_t size) {
@@ -41,5 +46,11 @@ void OMCacheTrim(void) {}
 
 void *OMCacheTryAlloc(size_t size) {
   (void)size;
+  return NULL;
+}
+
+void *OMCacheTryAllocLocal(size_t size, int locality) {
+  (void)size;
+  (void)locality;
   return NULL;
 }

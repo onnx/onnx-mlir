@@ -15,6 +15,9 @@
 
 #include <assert.h>
 #include <float.h>
+#ifdef ZDNNX_WITH_OMP
+#include <omp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -547,20 +550,33 @@ zdnn_status zdnnx_seq_matmul(const zdnn_ztensor *input_a,
 #define HUGE_PAGE_SIZE (1024 * 1024)
 // Smallest size of a scratch buffer, i.e. the buffer of an intermediate
 // ztensor allocated by huge_page_malloc_4k, that is taken from the memory cache
-// of the onnx-mlir runtime (OMCacheTryAlloc), which keeps freed buffers for
-// reuse. The cache saves the page faults of first touching a large buffer, but
-// its lock and its buffers are shared by the threads on all chips, which slows
-// down the many small buffers allocated by tiles running in parallel, one
+// of the onnx-mlir runtime (OMCacheTryAllocLocal), which keeps freed buffers
+// for reuse. The cache saves the page faults of first touching a large buffer,
+// but its lock and its buffers are shared by the threads on all chips, which
+// slows down the many small buffers allocated by tiles running in parallel, one
 // thread per chip: an SDPA on 16 heads with one query row takes 43 us on 8
 // threads with the cache, and 27 us without.
 #define CACHED_SCRATCH_MIN_SIZE HUGE_PAGE_SIZE
+
+// Locality of the cache buffers of the calling thread: its OpenMP place, so
+// that a buffer is preferably reused on the chip that last used it, or -1 when
+// threads are not bound to places and may move.
+static int get_cache_locality(void) {
+#ifdef ZDNNX_WITH_OMP
+  return (omp_get_num_places() > 1) ? omp_get_place_num() : -1;
+#else
+  return -1;
+#endif
+}
 
 static void *huge_page_malloc_4k(size_t size) {
   if (size == 0)
     return malloc(size);
   // Reuse a block freed by an earlier call when the size is in the cached
   // range. Cached blocks are 4 KB aligned, and 1 MB aligned from 1 MB up.
-  void *ptr = size >= CACHED_SCRATCH_MIN_SIZE ? OMCacheTryAlloc(size) : NULL;
+  void *ptr = size >= CACHED_SCRATCH_MIN_SIZE
+                  ? OMCacheTryAllocLocal(size, get_cache_locality())
+                  : NULL;
   if (ptr)
     return ptr;
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
@@ -772,6 +788,22 @@ static inline char *get_row_stick(
          (e2 % AIU_STICKS_PER_PAGE) * AIU_BYTES_PER_STICK;
 }
 
+// Zero the padding rows of the last stick page of each stick column of zt,
+// whose rows are packed along E2 (E4 = 1). The zAIU also reads these rows in
+// ops along E1, such as softmax, and buffers under 1 MB come uninitialized
+// from the heap, where leftover data can make zDNN warn about out-of-range
+// values.
+static void zero_padding_rows(zdnn_ztensor *zt) {
+  ztensor_rows r;
+  init_ztensor_rows(&r, zt);
+  uint32_t rows = zdnnx_get_transformed_dim(zt, E2);
+  uint32_t pad = r.PB * AIU_STICKS_PER_PAGE - rows;
+  if (pad == 0)
+    return;
+  for (uint32_t c = 0; c < r.NC; ++c)
+    memset(get_row_stick(&r, rows, c), 0, (uint64_t)pad * AIU_BYTES_PER_STICK);
+}
+
 // Copy row b / h of src to row b of dst for b in [0, B), so that each src row
 // fills h consecutive dst rows (h = 1 copies row by row). src and dst have the
 // same E1 and may use either layout of ztensor_rows.
@@ -957,6 +989,7 @@ static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
   if (status == ZDNN_OK)
     status = create_3ds_ztensor(1, B, SK, &packed_probs, NULL);
   if (status == ZDNN_OK) {
+    zero_padding_rows(&packed_scores);
     copy_rows(&scores, &packed_scores, B, 1);
     status =
         zdnnx_softmax(&packed_scores, NULL, SOFTMAX_ACT_NONE, &packed_probs);

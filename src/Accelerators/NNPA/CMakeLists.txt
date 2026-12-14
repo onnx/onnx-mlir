@@ -77,6 +77,7 @@ add_subdirectory(Support)
 add_subdirectory(Transform)
 add_subdirectory(Compiler)
 add_subdirectory(Runtime)
+add_subdirectory(Tools)
 
 add_onnx_mlir_library(OMNNPAAccel
   NNPAAccelerator.cpp

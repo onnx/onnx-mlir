@@ -21,7 +21,6 @@
 #endif
 #include <pthread.h>
 
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,19 +29,22 @@
 #include "zdnnx.h"
 #include "zdnnx_private.h"
 
-// Measured on z17 with one zAIU per chip, by BenchZdnnxScaling -k on the
-// matmuls of the models listed in its calibrate_cost_model. The modeled times
-// are within about 15% of the measured times of the fp16 and quantized tiles,
-// and 20% of the copies, which are underestimated on tiles of 32 rows. The
-// region time differs between ops, 2.8 to 3.5 us for fp16 tiles
-// on 2 to 8 threads and 3.5 to 5.1 us for quantized ones on 4 to 8 threads, so
-// the region terms, which are fitted on both, are up to 30% off.
+// The values of ZDNNX_COST_PARAM_LIST were measured on z17 with one zAIU per
+// chip, by BenchZdnnxScaling -k on the matmuls of the models listed in its
+// calibrate_cost_model. The modeled times are within about 15% of the
+// measured times of the fp16 and quantized tiles, and 20% of the copies, which
+// are underestimated on tiles of 32 rows. The region time differs between
+// ops, 2.8 to 3.5 us for fp16 tiles on 2 to 8 threads and 3.5 to 5.1 us for
+// quantized ones on 4 to 8 threads, so the region terms, which are fitted on
+// both, are up to 30% off.
 //
 // To measure them on another machine, or on z17 again after an update of zDNN
 // or of the firmware, build the benchmark in the onnx-mlir build directory of
-// an NNPA build with ZDNNX_WITH_OMP, and run it on an idle machine:
+// an NNPA build with ZDNNX_WITH_OMP, and run it on an idle machine, with each
+// thread on its own chip:
 //   cmake --build . --target BenchZdnnxScaling
-//   ./<Config>/bin/BenchZdnnxScaling -k -t 8 -n 500 -w 20
+//   OMP_PLACES=sockets OMP_PROC_BIND=close \
+//     ./<Config>/bin/BenchZdnnxScaling -k -t 8 -n 500 -w 20
 //
 // The tile terms are measured on one zAIU, and the copy and region terms on
 // matmuls split over -t threads, one per zAIU, so -t should be the number of
@@ -53,60 +55,42 @@
 // benchmark prints the measured time of every sample with the times of the
 // fitted and current terms and their errors, then the fitted and current
 // terms. It ends with a line ZDNNX_COST_PARAMS=..., which can be set in the
-// environment to try the fitted terms on models before copying them into the
-// initializer below. Keep the current terms of a group if the fitted ones are
-// negative or have larger errors.
+// environment to try the fitted terms on models before adding them to
+// ZDNNX_COST_PARAM_LIST, as the values of a new machine or as the new z17
+// values. Keep the current terms of a group if the fitted ones are negative
+// or have larger errors.
+#define ZDNNX_COST_PARAM_Z17(name, z17) .name = z17,
 static zdnnx_cost_params cost_params = {
-    .mm_call_us = 1.14,
-    .mm_mac_us = 0.351e-6,
-    .mm_a_elem_us = 43.4e-6,
-    .mm_b_elem_us = 6.29e-6,
-    .mm_y_elem_us = 49.8e-6,
-    .qmm_call_us = 0.788,
-    .qmm_mac_us = 0.286e-6,
-    .qmm_b_elem_us = 5.81e-6,
-    .qmm_a_elem_us = 1.41e-6,
-    .copy_a_kb_us = 0.0497,
-    .copy_y_kb_us = 0.0289,
-    .region_us = 1.94,
-    .region_thread_us = 0.211,
-};
+    ZDNNX_COST_PARAM_LIST(ZDNNX_COST_PARAM_Z17)};
+#undef ZDNNX_COST_PARAM_Z17
 
-#define COST_PARAM(f)                                                          \
-  { #f, offsetof(zdnnx_cost_params, f) }
-static const struct {
-  const char *name;
-  size_t offset;
-} cost_param_fields[] = {COST_PARAM(mm_call_us), COST_PARAM(mm_mac_us),
-    COST_PARAM(mm_a_elem_us), COST_PARAM(mm_b_elem_us),
-    COST_PARAM(mm_y_elem_us), COST_PARAM(qmm_call_us), COST_PARAM(qmm_mac_us),
-    COST_PARAM(qmm_b_elem_us), COST_PARAM(qmm_a_elem_us),
-    COST_PARAM(copy_a_kb_us), COST_PARAM(copy_y_kb_us), COST_PARAM(region_us),
-    COST_PARAM(region_thread_us)};
-#define NUM_COST_PARAMS                                                        \
-  (sizeof(cost_param_fields) / sizeof(cost_param_fields[0]))
+static bool cost_params_from_env = false;
+
+// Address of the field of cost_params named by the len characters at name, or
+// NULL if there is none.
+static double *find_cost_param(const char *name, size_t len) {
+#define ZDNNX_COST_PARAM_FIND(field, z17)                                      \
+  if (len == sizeof(#field) - 1 && strncmp(name, #field, len) == 0)            \
+    return &cost_params.field;
+  ZDNNX_COST_PARAM_LIST(ZDNNX_COST_PARAM_FIND)
+#undef ZDNNX_COST_PARAM_FIND
+  return NULL;
+}
 
 // Set the fields of the name=value pairs of ZDNNX_COST_PARAMS. Warn about the
 // pairs with an unknown name or a value that is not a number, and skip them.
 static void init_cost_params(void) {
   const char *s = getenv("ZDNNX_COST_PARAMS");
+  cost_params_from_env = (s != NULL);
   while (s && *s) {
     size_t len = strcspn(s, ",");
     const char *eq = memchr(s, '=', len);
-    bool ok = false;
-    for (size_t i = 0; eq && i < NUM_COST_PARAMS; ++i) {
-      const char *name = cost_param_fields[i].name;
-      if (strlen(name) != (size_t)(eq - s) || strncmp(s, name, eq - s))
-        continue;
-      char *end;
-      double v = strtod(eq + 1, &end);
-      if (end != eq + 1 && end == s + len) {
-        *(double *)((char *)&cost_params + cost_param_fields[i].offset) = v;
-        ok = true;
-      }
-      break;
-    }
-    if (!ok && len > 0)
+    double *field = eq ? find_cost_param(s, eq - s) : NULL;
+    char *end = NULL;
+    double v = field ? strtod(eq + 1, &end) : 0;
+    if (field && end != eq + 1 && end == s + len)
+      *field = v;
+    else if (len > 0)
       fprintf(
           stderr, "[zdnnx] ZDNNX_COST_PARAMS: ignoring '%.*s'\n", (int)len, s);
     s += len + (s[len] == ',');
@@ -119,10 +103,43 @@ const zdnnx_cost_params *zdnnx_get_cost_params(void) {
   return &cost_params;
 }
 
+// Whether the process runs on z17: under Linux, each processor line of
+// /proc/cpuinfo ends with the machine type, 9175 on z17. Other systems, such
+// as z/OS, are not detected.
+static bool is_z17(void) {
+  bool found = false;
+#ifdef __linux__
+  FILE *f = fopen("/proc/cpuinfo", "r");
+  if (!f)
+    return false;
+  char line[256];
+  while (!found && fgets(line, sizeof(line), f))
+    found = strstr(line, "machine = 9175") != NULL;
+  fclose(f);
+#endif
+  return found;
+}
+
+static bool use_cost_params = false;
+
+static void init_use_cost_params(void) {
+  zdnnx_get_cost_params();
+  use_cost_params = cost_params_from_env || is_z17();
+}
+
+bool zdnnx_use_cost_params(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, init_use_cost_params);
+  return use_cost_params;
+}
+
 void zdnnx_print_cost_params(FILE *f, const zdnnx_cost_params *params) {
-  for (size_t i = 0; i < NUM_COST_PARAMS; ++i)
-    fprintf(f, "%s%s=%.3g", i ? "," : "", cost_param_fields[i].name,
-        *(const double *)((const char *)params + cost_param_fields[i].offset));
+  const char *sep = "";
+#define ZDNNX_COST_PARAM_PRINT(field, z17)                                     \
+  fprintf(f, "%s" #field "=%.3g", sep, params->field);                         \
+  sep = ",";
+  ZDNNX_COST_PARAM_LIST(ZDNNX_COST_PARAM_PRINT)
+#undef ZDNNX_COST_PARAM_PRINT
   fprintf(f, "\n");
 }
 

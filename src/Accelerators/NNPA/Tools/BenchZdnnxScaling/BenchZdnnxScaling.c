@@ -14,7 +14,9 @@
 // output as the first one. With -k, instead measures the parameters of the
 // zdnnx cost model (cost_model.h) on this machine, on the matmuls of the models
 // listed in calibrate_cost_model, and prints them in the form that the
-// environment variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware.
+// environment variable ZDNNX_COST_PARAMS takes. Needs NNPA hardware. Run it
+// with OMP_PLACES=sockets OMP_PROC_BIND=close, so that each thread uses the
+// zAIU of its own chip; it ends with the placement of the threads.
 //
 // Usage: BenchZdnnxScaling [-t 1,8] [-n iters] [-w warmup] [-f name-filter]
 //                          [-m M,K,N[,B]] [-q M,K,N[,B]] [-o ops]
@@ -35,7 +37,6 @@
 #include <string.h>
 #include <time.h>
 
-#include "chip_binding.h"
 #include "cost_model.h"
 #include "omp_ops.h"
 #include "zdnn.h"
@@ -255,8 +256,8 @@ static void batch_view(const zdnn_ztensor *zt, uint32_t lo, uint32_t hi,
   view->buffer_size = per_n * (hi - lo);
 }
 
-// zdnnx has no Conv2D: call zdnn, on batch slices from num_threads threads
-// bound as zdnnx binds its own, to show what a batch split would give.
+// zdnnx has no Conv2D: call zdnn, on batch slices from num_threads threads,
+// to show what a batch split would give.
 static zdnn_status run_conv2d(Case *c, int num_threads) {
   Tensor *t = c->t;
   uint32_t n = t[0].zt.transformed_desc->dim4;
@@ -265,10 +266,8 @@ static zdnn_status run_conv2d(Case *c, int num_threads) {
     return zdnn_conv2d(&t[0].zt, &t[1].zt, &t[2].zt, c->padding, c->stride,
         c->stride, CONV2D_ACT_NONE, NULL, &t[3].zt);
   zdnn_status status = ZDNN_OK;
-  int master_chip = zdnnx_get_master_chip();
 #pragma omp parallel for num_threads(parts)
   for (int p = 0; p < parts; ++p) {
-    zdnnx_bind_zaiu_thread(master_chip);
     uint32_t lo = n * p / parts, hi = n * (p + 1) / parts;
     zdnn_tensor_desc pre[2], tfrmd[2];
     zdnn_ztensor in, out;
@@ -365,6 +364,9 @@ static void print_placement(int num_threads) {
     printf(" %d:%d/%d", i, cpus[i], chips[i]);
   }
   printf("  -> %d distinct chips\n", distinct);
+  if (distinct < num_threads && omp_get_num_places() <= 1)
+    printf("  set OMP_PLACES=sockets OMP_PROC_BIND=close to run each thread "
+           "on its own chip\n");
 }
 
 // Rewrite the activation inputs in place from num_threads threads, each one a
@@ -547,13 +549,11 @@ static double time_tile_copies(
   zdnnx_prepare_split_info(&si_b, &t[1].zt, 0, 0, 0, 0, "B");
   zdnnx_prepare_split_info(&si_c, &t[2].zt, 0, 0, 0, 0, "C");
   zdnnx_prepare_split_info(&si_y, &t[3].zt, 0, 0, m, 0, "Y");
-  int master_chip = zdnnx_get_master_chip();
   double *outside = malloc(T * sizeof(double));
   for (int it = -warmup; it < iters; ++it) {
     scatter_inputs(c, T);
 #pragma omp parallel for num_threads(T)
     for (int i = 0; i < T; ++i) {
-      zdnnx_bind_zaiu_thread(master_chip);
       double t0 = now_us();
       zdnnx_tile ta, tb, tc, ty;
       zdnnx_set_tile(&si_a, &ta, NULL, 0, 0, i, 0);
@@ -697,9 +697,9 @@ static int measure_regions(
 // models listed below, across their sequence lengths and batch sizes:
 // m is rounded up to 32 rows, K to 32 or 64 elements, and n to 64 columns, so a
 // one-row matmul has m = 32. Copy samples use fp16 matmuls split along M into T
-// tiles; region samples use the matmuls in measure_regions. Add matmuls from new
-// models to the groups below to include them in calibration. Each sample is the
-// median of iters runs after warmup runs. The cost_model.c defaults were
+// tiles; region samples use the matmuls in measure_regions. Add matmuls from
+// new models to the groups below to include them in calibration. Each sample is
+// the median of iters runs after warmup runs. The cost_model.c defaults were
 // measured with -t 8 -n 500 -w 20; fewer runs make the fixed costs vary more.
 static void calibrate_cost_model(int T, int iters, int warmup) {
   static const ShapeGroup mm_groups[] = {
@@ -1005,7 +1005,6 @@ int main(int argc, char **argv) {
     free(res);
   }
   free(times);
-  // After the runs, as zdnnx binds its threads in its first regions.
   print_placement(max_threads);
   for (int ci = 0; ci < num_cases; ++ci)
     free_case(&cases[ci]);
