@@ -162,7 +162,9 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
                                   Value minHigh, Value minLow, Value maxHigh,
                                   Value maxLow) {
           MDBuilder create(b);
-          IndexExpr offset = SymIE(t) * tmpSizePerThread + LitIE(4 * slot);
+          // The thread index is the induction variable of the parallel loop:
+          // a valid affine dim, but not a symbol, so use it as a dim.
+          IndexExpr offset = DimIE(t) * tmpSizePerThread + LitIE(4 * slot);
           Value currMin = create.vec.loadIE(vec4xF32Type, minTmp, {offset});
           Value currMax = create.vec.loadIE(vec4xF32Type, maxTmp, {offset});
           currMin = create.math.min(currMin, minHigh);
