@@ -1540,35 +1540,12 @@ public:
       K = create.onnx.transposeInt64(K, {0, 1, 3, 2});
 
     // Collapse the first two dimensions, then stickify with the 3DS layout.
-    // The new shape is [-1, d2, d3], with a constant for a static dim and an
-    // onnx.Dim for a dynamic one. Unlike onnx.Shape, onnx.Dim is later moved to
-    // an equivalent dim of a function argument (RemoveSameONNXDim), so that the
-    // collapsed value keeps a single use and DimAnalysis can relate the dims,
-    // as required by the stick/unstick fusions. onnx.Shape is avoided because
-    // this pass runs after the SimplifyShapeRelatedOps loop, so nothing would
-    // turn it into onnx.Dim. If more patterns here need onnx.Shape, consider
-    // instead running SimplifyShapeRelatedOps once after ONNXToZHigh.
+    // reshapeToNDim builds the new shape from constants and onnx.Dim (not
+    // onnx.Shape), which RemoveSameONNXDim later relates to the function
+    // arguments, so that the stick/unstick fusions still apply.
     StringAttr layout = rewriter.getStringAttr(LAYOUT_3DS);
     auto collapseAndStick = [&](Value val) {
-      auto valType = mlir::cast<RankedTensorType>(val.getType());
-      ArrayRef<int64_t> dims = valType.getShape();
-      assert(dims.size() == 4 && "Legality check ensures 4D inputs");
-      auto keptDim = [&](int64_t axis) {
-        if (ShapedType::isDynamic(dims[axis]))
-          return create.onnx.dim(val, axis);
-        return create.onnx.constantInt64({dims[axis]});
-      };
-      Value shape =
-          create.onnx.concat(RankedTensorType::get({3}, rewriter.getI64Type()),
-              {create.onnx.constantInt64({-1}), keptDim(2), keptDim(3)},
-              /*axis*/ 0);
-      int64_t collapsedDim =
-          (ShapedType::isDynamic(dims[0]) || ShapedType::isDynamic(dims[1]))
-              ? ShapedType::kDynamic
-              : dims[0] * dims[1];
-      Type type3D = RankedTensorType::get(
-          {collapsedDim, dims[2], dims[3]}, valType.getElementType());
-      Value val3D = create.onnx.reshape(type3D, val, shape);
+      Value val3D = create.onnx.reshapeToNDim(val, 3, /*collapseMostSig*/ true);
       return ZHighStickOp::create(rewriter, loc, val3D, layout);
     };
     Value stickQ = collapseAndStick(scaledQ);
