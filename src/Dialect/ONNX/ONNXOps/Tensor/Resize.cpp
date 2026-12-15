@@ -25,14 +25,6 @@ using namespace onnx_mlir;
 namespace onnx_mlir {
 
 namespace {
-bool isEmptyTensor(Value input) {
-  if (ShapedType shapedType = mlir::dyn_cast<ShapedType>(input.getType())) {
-    return shapedType.hasStaticShape() && shapedType.getNumElements() == 0;
-  } else {
-    return false;
-  }
-}
-
 // The yolo4 model uses a float tensor with shape [0] to represent that roi
 // or scales is absent in accordance with the Resize v11 spec. This violates
 // the spec from v13 onwards which says that empty string

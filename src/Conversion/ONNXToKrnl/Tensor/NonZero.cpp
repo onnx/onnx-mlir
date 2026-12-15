@@ -154,8 +154,8 @@ private:
     // input type rather than from the accumulator: this pass is memory bound,
     // so bytes per load is what matters, and a wider accumulator only costs
     // registers.
-    int64_t VL = VectorMachineSupport::getArchVectorLength(
-        GenericOps::ArithmeticGop, xElementType);
+    int64_t VL =
+        MachineModel::simd().getArchVL(GenericOps::ArithmeticGop, xElementType);
     bool doSimd = enableSIMD && VL > 1;
     if (!doSimd)
       VL = 1;

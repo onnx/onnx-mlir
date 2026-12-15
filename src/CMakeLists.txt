@@ -19,6 +19,7 @@ endif()
 
 add_subdirectory(Accelerators)
 add_subdirectory(Interface)
+add_subdirectory(MachineModel)
 add_subdirectory(Dialect)
 add_subdirectory(Support)
 add_subdirectory(Conversion)

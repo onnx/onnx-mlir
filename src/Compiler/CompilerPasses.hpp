@@ -20,6 +20,11 @@ namespace onnx_mlir {
 // Configures passes up front based on command line options.
 void configurePasses();
 
+// Makes the help of target-dependent options (--parallel) show the defaults of
+// the target given by -march / -mcpu in argv, whatever the order of the
+// options. Called by the drivers before the options are parsed.
+void setTargetDependentHelp(int argc, const char *const *argv);
+
 void addONNXToMLIRPasses(mlir::PassManager &pm, bool targetCPU,
     bool donotScrubDisposableElementsAttr = false);
 void addONNXToKrnlPasses(mlir::PassManager &pm, int optLevel, bool enableCSE,

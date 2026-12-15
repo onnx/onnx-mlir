@@ -21,6 +21,8 @@
 #include "src/Runtime/OMTensorHelper.hpp"
 #include "test/modellib/ModelLib.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 
 using namespace mlir;
@@ -127,6 +129,17 @@ bool Elementwise2DLibBuilder::prepareInputs(
         omTensorCreateWithRandomData({I, J}, ONNX_TYPE_FLOAT, dataRangeLB, dataRangeUB);
     if (!list[0] || !list[1])
       return false;
+    // Keep the Div divisor away from 0: x/0 is inf on both sides, and the
+    // closeness check fails on inf - inf = NaN. Map |b| from [0, maxMag] to
+    // [minMag, maxMag], keeping its sign.
+    if (onnxOpName.compare("ONNXDivOp") == 0) {
+      float maxMag = std::max(std::fabs(dataRangeLB), std::fabs(dataRangeUB));
+      float minMag = 0.1 * maxMag;
+      float *b = static_cast<float *>(omTensorGetDataPtr(list[1]));
+      for (int64_t k = 0; k < (int64_t)I * J; ++k)
+        b[k] = std::copysign(
+            minMag + std::fabs(b[k]) * (1 - minMag / maxMag), b[k]);
+    }
   } else
     llvm_unreachable("support only unary and binary op");
 

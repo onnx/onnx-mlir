@@ -158,8 +158,8 @@ Reshape?    (merge two dims into one)
     source half stick then starts at offset 0 of its stick.
   - The destination may start mid-stick. For example, when 12 heads of 32
     are merged into 384, each output stick is written as two half sticks.
-- **Fallback.** With `--disable-fused-op`, the same chain is rewritten into
-  the composite op `zhigh.ExtendedLayoutTransform` instead.
+- **Fallback.** With `--disable-fused-op`, the chain is not fused and its ops
+  are lowered one at a time.
 
 <a id="zhigh-expand-mul-stick"></a>
 

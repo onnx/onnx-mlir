@@ -163,8 +163,8 @@ Onnx-mlir currently supports ONNX operations targeting up to opset 24. Limitatio
 | **ReduceMean** |6 - * |`axes` must be a constant when `keepdims` is 0. | |
 | **ReduceMin** |6 - * |`axes` must be a constant when `keepdims` is 0. | |
 | **ReduceProd** |13 - * |`axes` must be a constant when `keepdims` is 0. | |
-| **ReduceSum** |6 - * |Default axis not supported. `axes` must be a constant when `keepdims` is 0. |Default axis temporarily removed due to changes in onnx 1.8.1. |
-| **ReduceSumSquare** |13 - * |Default axis not supported. `axes` must be a constant when `keepdims` is 0. | |
+| **ReduceSum** |6 - * |`axes` must be a constant when `keepdims` is 0. | |
+| **ReduceSumSquare** |13 - * |`axes` must be a constant when `keepdims` is 0. | |
 | **Relu** |6 - * | | |
 | **Reshape** |6 - * |allowzero not supported. Input `shape` must have static dimension. Does not support int4 and uint4. | |
 | **Resize** |10 - * |Missing support for linear, cubic, crop, pytorch_half_pixel, and floor. Attributes antialias, axes and keep_aspect_ratio_policy are not supported. `scales` and `sizes` must have static dimension. | |
@@ -177,8 +177,8 @@ Onnx-mlir currently supports ONNX operations targeting up to opset 24. Limitatio
 | **Scaler** |none | | | |
 | **Scan** |8 - * |Does not support dynamic shapes. Does not support int4 and uint4. |Precision issue with newer opset, maybe just unsupported. Dynamic shape?. |
 | **Scatter** |none | | | |
-| **ScatterElements** |11 - * |Does not support duplicate indices. | |
-| **ScatterND** |11 - * |Does not support scatternd add/multiply. | |
+| **ScatterElements** |11 - * | | |
+| **ScatterND** |11 - * | | |
 | **Selu** |6 - * | | |
 | **SequenceAt** |none | | | |
 | **SequenceConstruct** |none | | | |

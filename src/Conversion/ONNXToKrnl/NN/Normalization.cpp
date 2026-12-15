@@ -4,7 +4,7 @@
 
 //===----------- Normalization.cpp - Lowering Normalization Ops -----------===//
 //
-// Copyright 2019-2024 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -946,8 +946,19 @@ struct GenericLayerNormaOpLowering : public OpConversionPattern<OP_TYPE> {
     bool useParallel = false;
     if (enableParallel) {
       SmallVector<IndexExpr, 1> lb(1, LitIE(0)), ub(1, XFlatDims[0]);
-      auto plan = KrnlParallelPlan::noLoopRefs(
-          /*first*/ 0, /*last excl*/ 1, /*cost*/ {4});
+      // One iteration normalizes one row of rowLen values in SIMD code (a
+      // dynamic row length gets the benefit of the doubt). Per value, the
+      // statistics pass loads X and updates the two accumulators, which live
+      // in memory (a multiply, two adds, two loads and two stores); the
+      // normalize pass loads X, the scale and the bias, subtracts the mean,
+      // multiplies twice, adds the bias and stores Y.
+      IndexExpr rowLen = XFlatDims[1];
+      auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
+          {.minTripCount = 4,
+              .bodyCost = WorkMix().addSimd(
+                  {{GenericOps::MulGop, 3}, {GenericOps::ArithmeticGop, 4},
+                      {GenericOps::MemGop, 9}},
+                  elementType, rowLen)});
       if (plan.findParallelDim(op, "layer-norm", lb, ub) != NO_PAR_FOUND)
         useParallel = true;
     }

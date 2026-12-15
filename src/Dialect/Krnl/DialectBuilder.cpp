@@ -479,7 +479,7 @@ Value KrnlBuilder::roundEven(Value input) const {
   Type elementType = getElementTypeOrSelf(input.getType());
   MultiDialectBuilder<VectorBuilder, MathBuilder> create(*this);
   VectorType vecType = mlir::dyn_cast<VectorType>(input.getType());
-  if (VectorMachineSupport::requireCustomASM(
+  if (MachineModel::simd().requireCustomASM(
           GenericOps::roundEvenGop, elementType)) {
     // Use Krnl round even op as LLVM does not support roundEven.
     if (!vecType)
@@ -487,8 +487,8 @@ Value KrnlBuilder::roundEven(Value input) const {
       return KrnlRoundEvenOp::create(b(), loc(), input.getType(), input);
 
     // Vector, enable unrolling of multiple archVL.
-    int64_t archVL = VectorMachineSupport::getArchVectorLength(
-        GenericOps::roundEvenGop, elementType);
+    int64_t archVL =
+        MachineModel::simd().getArchVL(GenericOps::roundEvenGop, elementType);
     assert(archVL > 1 && "expected vector with archVL>1");
     assert(vecType.getRank() == 1 && "1D vec only");
     int64_t vecSize = vecType.getShape()[0];

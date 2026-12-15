@@ -7,7 +7,7 @@
 
 // An x86 CPU name given with --march, as --march=native returns on x86 hosts,
 // is not a valid llc --march target: it is passed as --mcpu with
-// --march=x86-64, and enables the same SIMD support as --march=x86-64.
+// --march=x86-64. The SIMD support follows that CPU (AVX2 for znver3).
 
 // CPU:          opt{{.*}} --march=x86-64 --mcpu=znver3
 // CPU:          llc{{.*}} --march=x86-64 --mcpu=znver3
