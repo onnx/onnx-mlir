@@ -156,23 +156,11 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
         UnifiedStickSupport inputUSS =
             UnifiedStickSupport::read(create.krnl, inputTensor, input);
 
-        // Update this thread's min/max slot `slot` with the 8 values in
-        // (minHigh, minLow) for the min and (maxHigh, maxLow) for the max.
-        auto reduceIntoSlot = [&](const KrnlBuilder &b, int64_t slot,
-                                  Value minHigh, Value minLow, Value maxHigh,
-                                  Value maxLow) {
-          MDBuilder create(b);
-          // The thread index is the induction variable of the parallel loop:
-          // a valid affine dim, but not a symbol, so use it as a dim.
-          IndexExpr offset = DimIE(t) * tmpSizePerThread + LitIE(4 * slot);
-          Value currMin = create.vec.loadIE(vec4xF32Type, minTmp, {offset});
-          Value currMax = create.vec.loadIE(vec4xF32Type, maxTmp, {offset});
-          currMin = create.math.min(currMin, minHigh);
-          currMax = create.math.max(currMax, maxHigh);
-          currMin = create.math.min(currMin, minLow);
-          currMax = create.math.max(currMax, maxLow);
-          create.vec.storeIE(currMin, minTmp, {offset});
-          create.vec.storeIE(currMax, maxTmp, {offset});
+        // Offset of this thread's min/max slot `slot` in minTmp/maxTmp. The
+        // thread index is the induction variable of the parallel loop: a
+        // valid affine dim, but not a symbol, so use it as a dim.
+        auto slotOffset = [&](int64_t slot) {
+          return DimIE(t) * tmpSizePerThread + LitIE(4 * slot);
         };
 
         // Before the stick loop: compute the stick offset.
@@ -182,16 +170,58 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
           inputUSS.beforeStickLoop(create.krnl, outerIndices);
         };
 
-        // One full archVL vector: reduce into the slot of its unroll index.
-        StickVectorFn processVector = [&](const KrnlBuilder &b,
-                                          IndexExpr offsetWithinStick,
-                                          int64_t offsetWithinVector) {
+        // A chunk of numVectors archVL vectors; vector i reduces into slot i.
+        // Load all the min/max slots first and store them last, with the
+        // input loads and conversions in between: loads after a store are not
+        // moved above it, and the slot store of one chunk is then right before
+        // its load in the next chunk.
+        StickChunkFn processChunk = [&](const KrnlBuilder &b,
+                                        IndexExpr offsetWithinStick,
+                                        int64_t numVectors) {
           MDBuilder create(b);
-          inputUSS.beforeCompute(
-              create.krnl, offsetWithinStick, offsetWithinVector);
-          Value high, low;
-          inputUSS.get4xF32Vals(high, low);
-          reduceIntoSlot(create.krnl, offsetWithinVector, high, low, high, low);
+          SmallVector<Value, 4> currMin(numVectors), currMax(numVectors);
+          SmallVector<Value, 4> high(numVectors), low(numVectors);
+          // Load the min/max slots.
+          for (int64_t i = 0; i < numVectors; ++i) {
+            currMin[i] =
+                create.vec.loadIE(vec4xF32Type, minTmp, {slotOffset(i)});
+            currMax[i] =
+                create.vec.loadIE(vec4xF32Type, maxTmp, {slotOffset(i)});
+          }
+          // Load and convert the input values.
+          for (int64_t i = 0; i < numVectors; ++i) {
+            inputUSS.beforeCompute(create.krnl, offsetWithinStick, i);
+            inputUSS.get4xF32Vals(high[i], low[i]);
+          }
+          // Compute the new min/max.
+          for (int64_t i = 0; i < numVectors; ++i) {
+            currMin[i] = create.math.min(currMin[i], high[i]);
+            currMax[i] = create.math.max(currMax[i], high[i]);
+            currMin[i] = create.math.min(currMin[i], low[i]);
+            currMax[i] = create.math.max(currMax[i], low[i]);
+          }
+          // Store the min/max slots.
+          for (int64_t i = 0; i < numVectors; ++i) {
+            create.vec.storeIE(currMin[i], minTmp, {slotOffset(i)});
+            create.vec.storeIE(currMax[i], maxTmp, {slotOffset(i)});
+          }
+        };
+
+        // Update this thread's min/max slot `slot` with the 8 values in
+        // (minHigh, minLow) for the min and (maxHigh, maxLow) for the max.
+        auto reduceIntoSlot = [&](const KrnlBuilder &b, int64_t slot,
+                                  Value minHigh, Value minLow, Value maxHigh,
+                                  Value maxLow) {
+          MDBuilder create(b);
+          IndexExpr offset = slotOffset(slot);
+          Value currMin = create.vec.loadIE(vec4xF32Type, minTmp, {offset});
+          Value currMax = create.vec.loadIE(vec4xF32Type, maxTmp, {offset});
+          currMin = create.math.min(currMin, minHigh);
+          currMax = create.math.max(currMax, maxHigh);
+          currMin = create.math.min(currMin, minLow);
+          currMax = create.math.max(currMax, maxLow);
+          create.vec.storeIE(currMin, minTmp, {offset});
+          create.vec.storeIE(currMax, maxTmp, {offset});
         };
 
         // Last < archVL values: load a full vector (it stays within the
@@ -220,7 +250,7 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
         // Bounds of the sub-range are not affine: use SCF loops.
         IterateOverSticks(create.krnl, op, currLbs, currUbs, E1, unrollVL,
             /*enableParallel*/ false, /*useSCFLoops*/ true, WorkMix(),
-            /*writePastBounds*/ false, beforeStickLoop, processVector,
+            /*writePastBounds*/ false, beforeStickLoop, processChunk,
             processTail);
       }); // Explicit parallel loop (sequential if threadNum==1).
 
@@ -247,6 +277,22 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
 // Handle elementwise operations with stickified inputs/outputs
 //===----------------------------------------------------------------------===//
 
+// Adapter from a per-vector callback to a chunk callback, for callers that
+// process each vector on its own (e.g. elementwise ops): the chunk callback
+// calls processVector for vectors 0 to numVectors-1, in order.
+//
+// forEachVector is a normal function; what it returns is a lambda, which
+// IterateOverSticks calls later, once per chunk. The lambda captures
+// processVector by value ([processVector]), so it keeps its own copy of that
+// std::function and remains valid after forEachVector has returned.
+StickChunkFn forEachVector(StickVectorFn processVector) {
+  return [processVector](const KrnlBuilder &b, IndexExpr offsetWithinStick,
+             int64_t numVectors) {
+    for (int64_t i = 0; i < numVectors; ++i)
+      processVector(b, offsetWithinStick, i);
+  };
+}
+
 //===----------------------------------------------------------------------===//
 // Generic loop nest over the sticks of an iteration space; see the
 // declaration in ProcessStickData.hpp.
@@ -254,7 +300,7 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
 void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
     DimsExpr &tiledUbs, IndexExpr E1, int64_t unrollVL, bool enableParallel,
     bool useSCFLoops, const WorkMix &workPerStick, bool writePastBounds,
-    StickBeforeLoopFn beforeStickLoop, StickVectorFn processVector,
+    StickBeforeLoopFn beforeStickLoop, StickChunkFn processChunk,
     StickTailFn processTail) {
   using MDBuilder = MultiDialectBuilder<KrnlBuilder, IndexExprBuilderForKrnl,
       MemRefBuilder, VectorBuilder, SCFBuilder, MathBuilder, ZLowBuilder>;
@@ -355,10 +401,7 @@ void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
                 IndexExprScope innerScope(b, &outerScope);
                 MDBuilder create(b);
                 IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                for (int64_t offsetWithinVector = 0;
-                     offsetWithinVector < unrollVL; ++offsetWithinVector)
-                  processVector(
-                      create.krnl, offsetWithinStick, offsetWithinVector);
+                processChunk(create.krnl, offsetWithinStick, unrollVL);
               });
         },
         // Else, we don't have a full (64 e1) tile;
@@ -390,8 +433,8 @@ void IterateOverSticks(const KrnlBuilder &kb, Operation *op, DimsExpr &tiledLbs,
                   IndexExprScope innerScope(b, &middleScope);
                   MDBuilder create(b);
                   IndexExpr offsetWithinStick = DimIE(loopInd[0]);
-                  processVector(create.krnl, offsetWithinStick,
-                      /*no unroll here*/ 0);
+                  processChunk(create.krnl, offsetWithinStick,
+                      /*no unroll here*/ 1);
                 });
           }
           if (!hasOnly8) {
@@ -521,7 +564,7 @@ void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
 
   IterateOverSticks(create.krnl, op, tiledLbs, tiledUbs, E1, unrollVL,
       enableParallel, /*useSCFLoops*/ false, workPerStick, writePastBounds,
-      beforeStickLoop, processVector, processTail);
+      beforeStickLoop, forEachVector(processVector), processTail);
 }
 
 // Check that all the input/outputs are float32 without ztensor, or dlf16 with

@@ -62,104 +62,99 @@ func.func @test_dql_minmax_ztensor_tail(%arg0: tensor<1x3x100xf16, #zhigh.layout
 // CHECK:               [[VAR_22_:%.+]] = arith.cmpi sge, [[VAR_21_]], [[CST_0_]] : index
 // CHECK:               scf.if [[VAR_22_]] {
 // CHECK:                 scf.for [[I_2_:%.+]] = [[CST_0_]] to [[CST_64_]] step [[CST_32_]] {
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_2_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_:%.+]], [[VAR_output2_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_26_:%.+]] = arith.minnumf [[LOAD_RES_MEM_]], [[VAR_output1_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_27_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_]], [[VAR_output1_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_28_:%.+]] = arith.minnumf [[VAR_26_]], [[VAR_output2_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_29_:%.+]] = arith.maxnumf [[VAR_27_]], [[VAR_output2_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_28_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_29_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_30_:%.+]] = affine.apply [[MAP_4_]]([[I_2_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_1_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_30_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_14_:%.+]], [[VAR_output2_15_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_1_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_1_:%.+]] = vector.load [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_1_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_34_:%.+]] = arith.minnumf [[LOAD_RES_MEM_1_]], [[VAR_output1_14_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_35_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_1_]], [[VAR_output1_14_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_36_:%.+]] = arith.minnumf [[VAR_34_]], [[VAR_output2_15_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_37_:%.+]] = arith.maxnumf [[VAR_35_]], [[VAR_output2_15_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_36_]], [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_37_]], [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_38_:%.+]] = affine.apply [[MAP_5_]]([[I_2_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_2_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_38_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_16_:%.+]], [[VAR_output2_17_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_2_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_2_:%.+]] = vector.load [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_2_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_42_:%.+]] = arith.minnumf [[LOAD_RES_MEM_2_]], [[VAR_output1_16_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_43_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_2_]], [[VAR_output1_16_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_44_:%.+]] = arith.minnumf [[VAR_42_]], [[VAR_output2_17_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_45_:%.+]] = arith.maxnumf [[VAR_43_]], [[VAR_output2_17_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_44_]], [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_45_]], [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_46_:%.+]] = affine.apply [[MAP_6_]]([[I_2_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_3_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_46_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_18_:%.+]], [[VAR_output2_19_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_3_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_3_:%.+]] = vector.load [[RES_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_3_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK-DAG:               [[LOAD_VAR_reinterpret_cast_MEM_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_2_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_:%.+]], [[VAR_output2_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_32_:%.+]] = affine.apply [[MAP_4_]]([[I_2_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_1_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_32_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_14_:%.+]], [[VAR_output2_15_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_1_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_34_:%.+]] = affine.apply [[MAP_5_]]([[I_2_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_2_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_34_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_16_:%.+]], [[VAR_output2_17_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_2_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_36_:%.+]] = affine.apply [[MAP_6_]]([[I_2_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_3_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_36_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_18_:%.+]], [[VAR_output2_19_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_3_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK-DAG:               [[VAR_38_:%.+]] = arith.minnumf [[LOAD_RES_MEM_]], [[VAR_output1_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_39_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_]], [[VAR_output1_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_40_:%.+]] = arith.minnumf [[VAR_38_]], [[VAR_output2_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_41_:%.+]] = arith.maxnumf [[VAR_39_]], [[VAR_output2_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_42_:%.+]] = arith.minnumf [[LOAD_RES_MEM_1_]], [[VAR_output1_14_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_43_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_1_]], [[VAR_output1_14_]] : vector<4xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_44_:%.+]] = arith.minnumf [[VAR_42_]], [[VAR_output2_15_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_45_:%.+]] = arith.maxnumf [[VAR_43_]], [[VAR_output2_15_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_46_:%.+]] = arith.minnumf [[LOAD_RES_MEM_2_]], [[VAR_output1_16_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_47_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_2_]], [[VAR_output1_16_]] : vector<4xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_48_:%.+]] = arith.minnumf [[VAR_46_]], [[VAR_output2_17_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_49_:%.+]] = arith.maxnumf [[VAR_47_]], [[VAR_output2_17_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_50_:%.+]] = arith.minnumf [[LOAD_RES_MEM_3_]], [[VAR_output1_18_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_51_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_3_]], [[VAR_output1_18_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:               [[VAR_52_:%.+]] = arith.minnumf [[VAR_50_]], [[VAR_output2_19_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_53_:%.+]] = arith.maxnumf [[VAR_51_]], [[VAR_output2_19_]] : vector<4xf32>
+// CHECK:                   vector.store [[VAR_40_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_41_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_44_]], [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_45_]], [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_48_]], [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_49_]], [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                   vector.store [[VAR_52_]], [[RES_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                   vector.store [[VAR_53_]], [[RES_1_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                 }
 // CHECK:               } else {
-// CHECK:                 [[LOAD_VAR_reinterpret_cast_MEM_4_:%.+]] = affine.apply [[MAP_7_]]([[I_1_]])
-// CHECK:                 scf.for [[I_3_:%.+]] = [[CST_0_]] to [[LOAD_VAR_reinterpret_cast_MEM_4_]] step [[CST_8_]] {
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_5_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_3_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_14_1_:%.+]], [[VAR_output2_15_1_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_5_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
-// CHECK-DAG:               [[LOAD_RES_MEM_4_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                 [[LOAD_RES_MEM_4_:%.+]] = affine.apply [[MAP_7_]]([[I_1_]])
+// CHECK:                 scf.for [[I_3_:%.+]] = [[CST_0_]] to [[LOAD_RES_MEM_4_]] step [[CST_8_]] {
+// CHECK-DAG:               [[LOAD_RES_MEM_5_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_4_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[LOAD_RES_1_MEM_2_:%.+]] = arith.minnumf [[LOAD_RES_MEM_4_]], [[VAR_output1_14_1_]] : vector<4xf32>
+// CHECK-DAG:               [[LOAD_VAR_reinterpret_cast_MEM_4_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_3_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_14_1_:%.+]], [[VAR_output2_15_1_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_4_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK-DAG:               [[VAR_41_1_:%.+]] = arith.minnumf [[LOAD_RES_MEM_5_]], [[VAR_output1_14_1_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_42_1_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_4_]], [[VAR_output1_14_1_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_43_1_:%.+]] = arith.minnumf [[LOAD_RES_1_MEM_2_]], [[VAR_output2_15_1_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_43_1_:%.+]] = arith.minnumf [[VAR_41_1_]], [[VAR_output2_15_1_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_44_1_:%.+]] = arith.maxnumf [[VAR_42_1_]], [[VAR_output2_15_1_]] : vector<4xf32>
 // CHECK:                   vector.store [[VAR_43_1_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                   vector.store [[VAR_44_1_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                 }
-// CHECK:                 [[LOAD_RES_MEM_5_:%.+]] = affine.apply [[MAP_8_]]([[I_1_]])
-// CHECK:                 [[LOAD_VAR_reinterpret_cast_MEM_6_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[LOAD_RES_MEM_5_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                 [[VAR_output1_1_:%.+]], [[VAR_output2_1_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_6_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
-// CHECK-DAG:             [[VAR_26_1_:%.+]] = arith.cmpf olt, [[VAR_cst_10_]], [[VAR_cst_0_]] : vector<4xf32>
-// CHECK-DAG:             [[VAR_27_1_:%.+]] = arith.cmpf olt, [[VAR_cst_9_]], [[VAR_cst_0_]] : vector<4xf32>
+// CHECK:                 [[LOAD_RES_1_MEM_5_:%.+]] = affine.apply [[MAP_8_]]([[I_1_]])
+// CHECK:                 [[LOAD_VAR_reinterpret_cast_MEM_5_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[LOAD_RES_1_MEM_5_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                 [[VAR_output1_1_:%.+]], [[VAR_output2_1_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_5_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK-DAG:             [[LOAD_RES_1_MEM_1_:%.+]] = arith.cmpf olt, [[VAR_cst_10_]], [[VAR_cst_0_]] : vector<4xf32>
+// CHECK-DAG:             [[LOAD_RES_MEM_2_:%.+]] = arith.cmpf olt, [[VAR_cst_9_]], [[VAR_cst_0_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:             [[VAR_28_1_:%.+]] = arith.select [[VAR_26_1_]], [[VAR_output1_1_]], [[VAR_cst_2_]] : vector<4xi1>, vector<4xf32>
-// CHECK-DAG:             [[VAR_29_1_:%.+]] = arith.select [[VAR_27_1_]], [[VAR_output2_1_]], [[VAR_cst_2_]] : vector<4xi1>, vector<4xf32>
-// CHECK-DAG:             [[VAR_30_1_:%.+]] = arith.select [[VAR_26_1_]], [[VAR_output1_1_]], [[VAR_cst_1_]] : vector<4xi1>, vector<4xf32>
-// CHECK-DAG:             [[LOAD_VAR_reinterpret_cast_MEM_1_:%.+]] = arith.select [[VAR_27_1_]], [[VAR_output2_1_]], [[VAR_cst_1_]] : vector<4xi1>, vector<4xf32>
+// CHECK-DAG:             [[LOAD_RES_1_MEM_2_:%.+]] = arith.select [[LOAD_RES_1_MEM_1_]], [[VAR_output1_1_]], [[VAR_cst_2_]] : vector<4xi1>, vector<4xf32>
+// CHECK-DAG:             [[LOAD_RES_MEM_3_:%.+]] = arith.select [[LOAD_RES_MEM_2_]], [[VAR_output2_1_]], [[VAR_cst_2_]] : vector<4xi1>, vector<4xf32>
+// CHECK-DAG:             [[LOAD_RES_1_MEM_3_:%.+]] = arith.select [[LOAD_RES_1_MEM_1_]], [[VAR_output1_1_]], [[VAR_cst_1_]] : vector<4xi1>, vector<4xf32>
+// CHECK-DAG:             [[LOAD_VAR_reinterpret_cast_MEM_6_:%.+]] = arith.select [[LOAD_RES_MEM_2_]], [[VAR_output2_1_]], [[VAR_cst_1_]] : vector<4xi1>, vector<4xf32>
 // CHECK-DAG:             [[LOAD_RES_MEM_6_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-DAG:             [[LOAD_RES_1_MEM_5_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK-DAG:             [[LOAD_RES_1_MEM_6_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:             [[VAR_34_1_:%.+]] = arith.minnumf [[LOAD_RES_MEM_6_]], [[VAR_28_1_]] : vector<4xf32>
-// CHECK-DAG:             [[VAR_35_1_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_5_]], [[VAR_30_1_]] : vector<4xf32>
+// CHECK-DAG:             [[VAR_34_1_:%.+]] = arith.minnumf [[LOAD_RES_MEM_6_]], [[LOAD_RES_1_MEM_2_]] : vector<4xf32>
+// CHECK-DAG:             [[LOAD_VAR_reinterpret_cast_MEM_2_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_6_]], [[LOAD_RES_1_MEM_3_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:             [[VAR_36_1_:%.+]] = arith.minnumf [[VAR_34_1_]], [[VAR_29_1_]] : vector<4xf32>
-// CHECK-DAG:             [[VAR_37_1_:%.+]] = arith.maxnumf [[VAR_35_1_]], [[LOAD_VAR_reinterpret_cast_MEM_1_]] : vector<4xf32>
+// CHECK-DAG:             [[VAR_36_1_:%.+]] = arith.minnumf [[VAR_34_1_]], [[LOAD_RES_MEM_3_]] : vector<4xf32>
+// CHECK-DAG:             [[LOAD_VAR_reinterpret_cast_MEM_3_:%.+]] = arith.maxnumf [[LOAD_VAR_reinterpret_cast_MEM_2_]], [[LOAD_VAR_reinterpret_cast_MEM_6_]] : vector<4xf32>
 // CHECK:                 vector.store [[VAR_36_1_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                 vector.store [[VAR_37_1_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                 vector.store [[LOAD_VAR_reinterpret_cast_MEM_3_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:               }
 // CHECK:             }
 // CHECK:           }
 // CHECK-DAG:       [[LOAD_RES_MEM_7_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<8xf32>
-// CHECK-DAG:       [[LOAD_RES_1_MEM_6_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<8xf32>
+// CHECK-DAG:       [[LOAD_RES_1_MEM_7_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<8xf32>
 // CHECK-DAG:       [[LOAD_RES_MEM_8_:%.+]] = vector.load [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<8xf32>
-// CHECK-DAG:       [[LOAD_RES_1_MEM_7_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<8xf32>
+// CHECK-DAG:       [[LOAD_RES_1_MEM_8_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<8xf32>
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:       [[VAR_4_:%.+]] = arith.minnumf [[LOAD_RES_MEM_7_]], [[LOAD_RES_MEM_8_]] : vector<8xf32>
-// CHECK-DAG:       [[VAR_5_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_6_]], [[LOAD_RES_1_MEM_7_]] : vector<8xf32>
+// CHECK-DAG:       [[VAR_5_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_7_]], [[LOAD_RES_1_MEM_8_]] : vector<8xf32>
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:       [[VAR_6_:%.+]] = vector.reduction <minnumf>, [[VAR_4_]] : vector<8xf32> into f32
 // CHECK-DAG:       [[VAR_7_:%.+]] = vector.reduction <maxnumf>, [[VAR_5_]] : vector<8xf32> into f32
@@ -231,55 +226,51 @@ func.func @test_dql_minmax_ztensor_full(%arg0: tensor<?x3x128xf16, #zhigh.layout
 // CHECK:                 [[VAR_19_:%.+]] = krnl.get_linear_offset_index [[PARAM_0_]] at {{.}}[[I_0_]], [[I_1_]], [[VAR_18_]]{{.}} : memref<?x3x128xf16, #map>
 // CHECK:                 [[VAR_20_:%.+]] = affine.apply [[MAP_2_]]([[VAR_19_]])
 // CHECK:                 scf.for [[I_3_:%.+]] = [[CST_0_]] to [[CST_64_]] step [[CST_32_]] {
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_3_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_:%.+]], [[VAR_output2_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_:%.+]] = vector.load [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_24_:%.+]] = arith.minnumf [[LOAD_RES_MEM_]], [[VAR_output1_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_25_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_]], [[VAR_output1_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_26_:%.+]] = arith.minnumf [[VAR_24_]], [[VAR_output2_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_27_:%.+]] = arith.maxnumf [[VAR_25_]], [[VAR_output2_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_26_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_27_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_28_:%.+]] = affine.apply [[MAP_3_]]([[I_3_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_1_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_28_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_9_:%.+]], [[VAR_output2_10_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_1_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_1_:%.+]] = vector.load [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_1_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_32_:%.+]] = arith.minnumf [[LOAD_RES_MEM_1_]], [[VAR_output1_9_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_33_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_1_]], [[VAR_output1_9_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_34_:%.+]] = arith.minnumf [[VAR_32_]], [[VAR_output2_10_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_35_:%.+]] = arith.maxnumf [[VAR_33_]], [[VAR_output2_10_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_34_]], [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_35_]], [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_36_:%.+]] = affine.apply [[MAP_4_]]([[I_3_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_2_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_36_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_11_:%.+]], [[VAR_output2_12_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_2_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_2_:%.+]] = vector.load [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_2_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_40_:%.+]] = arith.minnumf [[LOAD_RES_MEM_2_]], [[VAR_output1_11_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_41_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_2_]], [[VAR_output1_11_]] : vector<4xf32>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:               [[VAR_42_:%.+]] = arith.minnumf [[VAR_40_]], [[VAR_output2_12_]] : vector<4xf32>
-// CHECK-DAG:               [[VAR_43_:%.+]] = arith.maxnumf [[VAR_41_]], [[VAR_output2_12_]] : vector<4xf32>
-// CHECK:                   vector.store [[VAR_42_]], [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   vector.store [[VAR_43_]], [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
-// CHECK:                   [[VAR_44_:%.+]] = affine.apply [[MAP_5_]]([[I_3_]])
-// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_3_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_44_]]{{.}} : memref<2x64xf16>, vector<8xf16>
-// CHECK:                   [[VAR_output1_13_:%.+]], [[VAR_output2_14_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_3_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
 // CHECK-DAG:               [[LOAD_RES_MEM_3_:%.+]] = vector.load [[RES_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK-DAG:               [[LOAD_RES_1_MEM_3_:%.+]] = vector.load [[RES_1_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK-DAG:               [[LOAD_VAR_reinterpret_cast_MEM_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[I_3_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_:%.+]], [[VAR_output2_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_30_:%.+]] = affine.apply [[MAP_3_]]([[I_3_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_1_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_30_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_9_:%.+]], [[VAR_output2_10_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_1_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_32_:%.+]] = affine.apply [[MAP_4_]]([[I_3_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_2_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_32_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_11_:%.+]], [[VAR_output2_12_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_2_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK:                   [[VAR_34_:%.+]] = affine.apply [[MAP_5_]]([[I_3_]])
+// CHECK:                   [[LOAD_VAR_reinterpret_cast_MEM_3_:%.+]] = vector.load [[VAR_reinterpret_cast_]]{{.}}[[VAR_20_]], [[VAR_34_]]{{.}} : memref<2x64xf16>, vector<8xf16>
+// CHECK:                   [[VAR_output1_13_:%.+]], [[VAR_output2_14_:%.+]] = "zlow.vec_dlf16_to_f32"([[LOAD_VAR_reinterpret_cast_MEM_3_]]) : (vector<8xf16>) -> (vector<4xf32>, vector<4xf32>)
+// CHECK-DAG:               [[VAR_36_:%.+]] = arith.minnumf [[LOAD_RES_MEM_]], [[VAR_output1_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_37_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_]], [[VAR_output1_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_38_:%.+]] = arith.minnumf [[VAR_36_]], [[VAR_output2_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_39_:%.+]] = arith.maxnumf [[VAR_37_]], [[VAR_output2_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_40_:%.+]] = arith.minnumf [[LOAD_RES_MEM_1_]], [[VAR_output1_9_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_41_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_1_]], [[VAR_output1_9_]] : vector<4xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_42_:%.+]] = arith.minnumf [[VAR_40_]], [[VAR_output2_10_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_43_:%.+]] = arith.maxnumf [[VAR_41_]], [[VAR_output2_10_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_44_:%.+]] = arith.minnumf [[LOAD_RES_MEM_2_]], [[VAR_output1_11_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_45_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_2_]], [[VAR_output1_11_]] : vector<4xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:               [[VAR_46_:%.+]] = arith.minnumf [[VAR_44_]], [[VAR_output2_12_]] : vector<4xf32>
+// CHECK-DAG:               [[VAR_47_:%.+]] = arith.maxnumf [[VAR_45_]], [[VAR_output2_12_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_48_:%.+]] = arith.minnumf [[LOAD_RES_MEM_3_]], [[VAR_output1_13_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_49_:%.+]] = arith.maxnumf [[LOAD_RES_1_MEM_3_]], [[VAR_output1_13_]] : vector<4xf32>
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:               [[VAR_50_:%.+]] = arith.minnumf [[VAR_48_]], [[VAR_output2_14_]] : vector<4xf32>
 // CHECK-DAG:               [[VAR_51_:%.+]] = arith.maxnumf [[VAR_49_]], [[VAR_output2_14_]] : vector<4xf32>
+// CHECK:                   vector.store [[VAR_38_]], [[RES_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_39_]], [[RES_1_]]{{.}}[[CST_0_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_42_]], [[RES_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_43_]], [[RES_1_]]{{.}}[[CST_4_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_46_]], [[RES_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
+// CHECK:                   vector.store [[VAR_47_]], [[RES_1_]]{{.}}[[CST_8_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                   vector.store [[VAR_50_]], [[RES_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                   vector.store [[VAR_51_]], [[RES_1_]]{{.}}[[CST_12_]]{{.}} : memref<16xf32>, vector<4xf32>
 // CHECK:                 }
