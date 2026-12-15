@@ -2,6 +2,9 @@
 // RUN: onnx-mlir-opt --march=z16 --maccel=NNPA --shape-inference --rewrite-onnx-for-zhigh --canonicalize %s -split-input-file | FileCheck --check-prefix=CANON %s
 // RUN: onnx-mlir-opt --march=z16 --maccel=NNPA --rewrite-onnx-for-zhigh --shape-inference --canonicalize --constprop-onnx  --shape-inference %s --split-input-file | FileCheck --check-prefix=CONSTPROP %s
 
+// Ground on z17: CPU reference vs NNPA.
+// GROUND-ALL: --compile-args=--march=z17 --additional-test-compile-args=--maccel=NNPA
+
 // -----
 
 func.func @test_batchnorm_epsilon(%arg0: tensor<2x3x4x5xf32>, %arg1: tensor<3xf32>, %arg2: tensor<3xf32>, %arg3: tensor<3xf32>, %arg4: tensor<3xf32>) -> tensor<2x3x4x5xf32> {
@@ -104,6 +107,7 @@ func.func @test_add_block_arg(%arg0: tensor<128x256xf32>, %arg1: tensor<1xf32>) 
 
 // -----
 
+// GROUND-THIS: --shape-info=0:128x2
 func.func @test_add_dynamic_dims(%arg0: tensor<128x?xf32>) -> (tensor<128x2xf32>) {
   %cst = onnx.Constant dense<1.0> : tensor<2xf32>
   %0 = "onnx.Add"(%arg0, %cst) : (tensor<128x?xf32>, tensor<2xf32>) -> tensor<128x2xf32>
@@ -182,6 +186,7 @@ func.func @test_div_block_arg(%arg0: tensor<128x256xf32>, %arg1: tensor<1xf32>) 
 
 // -----
 
+// GROUND-THIS: --shape-info=0:128x2
 func.func @test_div_dynamic_dims(%arg0: tensor<128x?xf32>) -> (tensor<128x2xf32>) {
   %cst = onnx.Constant dense<1.0> : tensor<2xf32>
   %0 = "onnx.Div"(%arg0, %cst) : (tensor<128x?xf32>, tensor<2xf32>) -> tensor<128x2xf32>
@@ -260,6 +265,7 @@ func.func @test_mul_block_arg(%arg0: tensor<128x256xf32>, %arg1: tensor<1xf32>) 
 
 // -----
 
+// GROUND-THIS: --shape-info=0:128x2
 func.func @test_mul_dynamic_dims(%arg0: tensor<128x?xf32>) -> (tensor<128x2xf32>) {
   %cst = onnx.Constant dense<1.0> : tensor<2xf32>
   %0 = "onnx.Mul"(%arg0, %cst) : (tensor<128x?xf32>, tensor<2xf32>) -> tensor<128x2xf32>
@@ -338,6 +344,7 @@ func.func @test_sub_block_arg(%arg0: tensor<128x256xf32>, %arg1: tensor<1xf32>) 
 
 // -----
 
+// GROUND-THIS: --shape-info=0:128x2
 func.func @test_sub_dynamic_dims(%arg0: tensor<128x?xf32>) -> (tensor<128x2xf32>) {
   %cst = onnx.Constant dense<1.0> : tensor<2xf32>
   %0 = "onnx.Sub"(%arg0, %cst) : (tensor<128x?xf32>, tensor<2xf32>) -> tensor<128x2xf32>
@@ -404,6 +411,7 @@ func.func @test_matmul_broadcast_2(%arg0: tensor<256x256xf32>, %arg1: tensor<4x1
 
 // -----
 
+// GROUND-THIS: --shape-info=0:256x32,1:4x12x32x16
 func.func @test_matmul_broadcast_dyn_dims(%arg0: tensor<256x?xf32>, %arg1: tensor<4x12x?x?xf32>) -> (tensor<4x12x256x?xf32>) {
     %0= "onnx.MatMul"(%arg0, %arg1) : (tensor<256x?xf32>, tensor<4x12x?x?xf32>) -> tensor<4x12x256x?xf32>
     return %0 : tensor<4x12x256x?xf32>
@@ -436,6 +444,7 @@ func.func @test_matmul_broadcast_dyn_dims(%arg0: tensor<256x?xf32>, %arg1: tenso
 // -----
 
 // Not rewrite because we cannot determine whether there is broadcasting or not.
+// GROUND-THIS: --shape-info=0:2x3x256x256,1:2x3x256x64
 func.func @test_matmul_unknown_batch_dim_no_rewriting(%arg0: tensor<?x?x256x256xf32>, %arg1: tensor<?x?x256x64xf32>) -> (tensor<?x?x256x64xf32>) {
     %0= "onnx.MatMul"(%arg0, %arg1) : (tensor<?x?x256x256xf32>, tensor<?x?x256x64xf32>) -> tensor<?x?x256x64xf32>
     return %0 : tensor<?x?x256x64xf32>
@@ -446,6 +455,7 @@ func.func @test_matmul_unknown_batch_dim_no_rewriting(%arg0: tensor<?x?x256x256x
 // -----
 
 // Rewrite this matmul because we know that there is no broadcasting.
+// GROUND-THIS: --shape-info=0:2x3x256x256
 func.func @test_matmul_unknown_batch_dim(%arg0: tensor<?x?x256x256xf32>) -> (tensor<?x?x256x256xf32>) {
     %0= "onnx.MatMul"(%arg0, %arg0) : (tensor<?x?x256x256xf32>, tensor<?x?x256x256xf32>) -> tensor<?x?x256x256xf32>
     return %0 : tensor<?x?x256x256xf32>
@@ -628,6 +638,7 @@ func.func @test_onnx_conv2d_not_insert_onnxpad_when_not_necessary(%arg0: tensor<
 
 // -----
 
+// GROUND-THIS: --shape-info=0:1x3x32x32
 func.func @test_onnx_conv2d_not_insert_onnxpad_if_cannot_get_pads(%arg0: tensor<1x3x?x?xf32>, %arg1 : tensor<64x3x7x7xf32>, %arg2 : tensor<64xf32>) -> tensor<1x64x?x?xf32> {
     %0 = "onnx.Conv"(%arg0, %arg1, %arg2) {auto_pad = "NOTSET", group = 1 : si64, kernel_shape = [7, 7], pads = [3, 3, 3, 3], strides = [2, 2]} : (tensor<1x3x?x?xf32>, tensor<64x3x7x7xf32>, tensor<64xf32>) -> tensor<1x64x?x?xf32>
     return %0 : tensor<1x64x?x?xf32>
@@ -710,6 +721,7 @@ func.func @test_rewrite_4d_add_to_3d(%arg0: tensor<2x3x4xf32>, %arg1: tensor<2x3
 // COM: Pattern matches real BERT model: Reshape(3D->4D) -> Add -> Reshape(4D->3D)
 // COM: Shape tensors are computed dynamically using Dim/Concat operations
 
+// GROUND-THIS: --shape-info=0:24x16x16,1:2x12x16x16
 func.func @test_rewrite_4d_add_to_3d_dynamic(%arg0: tensor<?x?x?xf32> {onnx.dim_params = "1:S,2:S"}, %arg1: tensor<?x12x?x?xf32> {onnx.dim_params = "0:B,2:S,3:S"}) -> tensor<?x?x?xf32> {
   %c_1 = onnx.Constant dense<-1> : tensor<1xi64>
   
@@ -994,6 +1006,7 @@ func.func @test_attention_fixed_kv_cache_causal(%Q: tensor<1x1x2x2xf32>, %K: ten
 
 // COM: Z16 does not support transposed MatMul: do not split the permutation of
 // COM: B and use the generic 3D pattern.
+// GROUND-THIS: --shape-info=0:1x12x16x64,1:1x16x12x64
 func.func @test_transpose_matmul_4D_no_split_transB_z16(%arg0: tensor<1x12x?x64xf32> {onnx.dim_params = "2:S"}, %arg1: tensor<1x?x12x64xf32> {onnx.dim_params = "1:S"}) -> (tensor<1x12x?x?xf32>) {
   %0 = "onnx.Transpose"(%arg1) <{perm = [0, 2, 3, 1]}> : (tensor<1x?x12x64xf32>) -> tensor<1x12x64x?xf32>
   %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x12x?x64xf32>, tensor<1x12x64x?xf32>) -> tensor<1x12x?x?xf32>

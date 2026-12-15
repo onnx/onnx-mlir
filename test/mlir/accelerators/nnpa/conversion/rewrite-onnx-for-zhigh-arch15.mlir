@@ -1,5 +1,8 @@
 // RUN: onnx-mlir-opt --march=arch15 --maccel=NNPA --shape-inference --rewrite-onnx-for-zhigh --canonicalize %s -split-input-file | FileCheck %s
 
+// Ground on z17: CPU reference vs NNPA.
+// GROUND-ALL: --compile-args=--march=z17 --additional-test-compile-args=--maccel=NNPA
+
 // -----
 
 // Do not Split MatMul because a dimension does not exceeds NNPAGetMaxForDim for e2 of 1048576.
@@ -119,6 +122,9 @@ func.func @test_matmul_splitting_arch15_A_B(%arg0: tensor<?x2097152x768xf32>, %a
 
 // Rewrite N-D QLinearMatMul into 3-D one.
   
+// GROUND-THIS: --shape-info=0:2x3x384x64,1:2x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_nd(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<?x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x64x384xi8>
@@ -156,6 +162,9 @@ func.func @test_nd_qlinearmatmul_nd_nd(%arg0: tensor<?x?x384x64xf32> {onnx.dim_p
 
 // -----
 
+// GROUND-THIS: --shape-info=0:2x3x384x64
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_2d(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<64x384xf32>, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<64x384xi8>
@@ -190,6 +199,9 @@ func.func @test_nd_qlinearmatmul_nd_2d(%arg0: tensor<?x?x384x64xf32> {onnx.dim_p
 
 // -----
 
+// GROUND-THIS: --shape-info=1:2x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_2d_nd(%arg0: tensor<384x64xf32>, %arg1: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<?x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x64x384xi8>
@@ -228,6 +240,9 @@ func.func @test_nd_qlinearmatmul_2d_nd(%arg0: tensor<384x64xf32>, %arg1: tensor<
 // -----
 
 // Do not rewrite because of potential broadcasting.
+// GROUND-THIS: --shape-info=0:2x3x384x64,1:1x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_nd_not_rewriting(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<1x?x64x384xf32> {onnx.dim_params = "1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<1x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<1x?x64x384xi8>
@@ -249,6 +264,7 @@ func.func @test_nd_qlinearmatmul_nd_nd_not_rewriting(%arg0: tensor<?x?x384x64xf3
 
 // COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
 // COM: case1 - A is transposed.
+// GROUND-THIS: --shape-info=1:1x16x64x32
 func.func @test_transpose_matmul_4D_transA(%arg0: tensor<1x16x64x1xf32>, %arg1: tensor<1x16x64x?xf32>) -> (tensor<1x16x1x?xf32>) {
   %0 = "onnx.Transpose"(%arg0) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x64x1xf32>) -> tensor<1x16x1x64xf32>
   %1 = "onnx.MatMul"(%0, %arg1) : (tensor<1x16x1x64xf32>, tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32>
@@ -286,6 +302,7 @@ func.func @test_transpose_matmul_4D_transA(%arg0: tensor<1x16x64x1xf32>, %arg1: 
 
 // COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
 // COM: case2 - B is transposed.
+// GROUND-THIS: --shape-info=1:1x16x32x64
 func.func @test_transpose_matmul_4D_transB(%arg0: tensor<1x16x1x64xf32>, %arg1: tensor<1x16x?x64xf32>) -> (tensor<1x16x1x?xf32>) {
   %0 = "onnx.Transpose"(%arg1) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x?x64xf32>) -> tensor<1x16x64x?xf32>
   %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x16x1x64xf32>, tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32>
@@ -322,6 +339,7 @@ func.func @test_transpose_matmul_4D_transB(%arg0: tensor<1x16x1x64xf32>, %arg1: 
 
 // COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
 // COM: case3 - both A and B are transposed.
+// GROUND-THIS: --shape-info=1:1x16x32x64
 func.func @test_transpose_matmul_4D_transA_transB(%arg0: tensor<1x16x64x1xf32>, %arg1: tensor<1x16x?x64xf32>) -> (tensor<1x16x1x?xf32>) {
   %0 = "onnx.Transpose"(%arg0) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x64x1xf32>) -> tensor<1x16x1x64xf32>
   %1 = "onnx.Transpose"(%arg1) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x?x64xf32>) -> tensor<1x16x64x?xf32>
@@ -364,6 +382,7 @@ func.func @test_transpose_matmul_4D_transA_transB(%arg0: tensor<1x16x64x1xf32>, 
 // COM: (K^T in self-attention), split it into a permutation keeping the last
 // COM: dimension in place followed by a permutation of the last two dimensions,
 // COM: and rewrite into the 3D transpose-matmul pattern.
+// GROUND-THIS: --shape-info=0:1x12x16x64,1:1x16x12x64
 func.func @test_transpose_matmul_4D_split_transB(%arg0: tensor<1x12x?x64xf32> {onnx.dim_params = "2:S"}, %arg1: tensor<1x?x12x64xf32> {onnx.dim_params = "1:S"}) -> (tensor<1x12x?x?xf32>) {
   %0 = "onnx.Transpose"(%arg1) <{perm = [0, 2, 3, 1]}> : (tensor<1x?x12x64xf32>) -> tensor<1x12x64x?xf32>
   %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x12x?x64xf32>, tensor<1x12x64x?xf32>) -> tensor<1x12x?x?xf32>
