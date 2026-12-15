@@ -1004,8 +1004,8 @@ static llvm::cl::opt<bool, true> disableEliminateWriteOnlyAllocOpt(
 
 static llvm::cl::opt<bool, true> disableFusedOpOpt("disable-fused-op",
     llvm::cl::desc("Disable ONNXFusedOp (region-based) container for supported "
-                   "fusion patterns; fall back to hardcoded composite ops. "
-                   "Default is false (fused-op is on)."),
+                   "fusion patterns; the matched ops are then lowered one by "
+                   "one. Default is false (fused-op is on)."),
     llvm::cl::location(disableFusedOp), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirOptions));
 
