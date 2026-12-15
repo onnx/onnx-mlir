@@ -38,6 +38,11 @@ using namespace mlir;
 // the "allowed" values in the output for the last couple of values.
 #define STICK_OUTPUT_WRITE_PAST_BOUNDS true
 
+// Number of sticks ahead (along the innermost dim) to prefetch the read stick
+// references in IterateOverStickInputOutput. Only used when prefetch is
+// enabled (--disable-memref-prefetch=false, off by default).
+#define STICK_PREFETCH_DISTANCE 1
+
 // Include necessary info from elementwise so as to gen code here.
 #include "src/Conversion/ONNXToKrnl/Math/Elementwise.hpp"
 
@@ -524,6 +529,8 @@ void IterateOverStickInputOutput(const KrnlBuilder &kb, Operation *op,
                                           DimsExpr &outerIndices) {
     MDBuilder create(b);
     stickCS.beforeStickLoop(create.krnl, outerIndices);
+    // Prefetch the input sticks ahead (no code unless prefetch is enabled).
+    stickCS.prefetchAhead(create.krnl, outerIndices, STICK_PREFETCH_DISTANCE);
     if (mayHaveTail)
       outputBuffer = create.mem.alignedAlloc(bufferType);
   };

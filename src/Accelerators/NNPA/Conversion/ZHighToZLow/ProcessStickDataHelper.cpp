@@ -19,6 +19,7 @@
 #include "src/Accelerators/NNPA/Dialect/ZHigh/ZHighOps/OpHelper.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZLow/DialectBuilder.hpp"
 #include "src/Accelerators/NNPA/Dialect/ZLow/ZLowOps.hpp"
+#include "src/Compiler/CompilerOptions.hpp"
 #include "src/Conversion/ONNXToKrnl/ONNXToKrnlCommon.hpp"
 #include "src/Dialect/Krnl/DialectBuilder.hpp"
 #include "src/Dialect/ONNX/DialectBuilder.hpp"
@@ -176,6 +177,20 @@ void UnifiedStickSupport::beforeStickLoop(
         create.krnl.getLinearOffsetIndexIE(originalMemRef, accessFct);
     stickOffset = DimIE(offset).floorDiv(stickLen);
   }
+}
+
+void UnifiedStickSupport::prefetchAhead(
+    KrnlBuilder &kb, DimsExpr &outerIndices, int64_t sticksAhead) {
+  // Emit nothing (not even the address computation) when prefetch is off.
+  if (disableMemRefPrefetch)
+    return;
+  if (!isRead || !isStick || isBroadcast || isBuffer || isNoneValue(memRef))
+    return;
+  // Same access function as the loads, sticksAhead sticks further along the
+  // innermost dim; the affine map of the stick memref gives its address.
+  DimsExpr accessFct = computeAccessFct(
+      originalMemRef, outerIndices, LitIE(stickLen * sticksAhead));
+  kb.prefetchIE(originalMemRef, accessFct, /*isWrite*/ false, /*locality*/ 1);
 }
 
 // For read references.
@@ -341,6 +356,12 @@ void UnifiedStickSupportList::beforeStickLoop(
   int64_t size = list.size();
   for (int64_t i = 0; i < size; ++i)
     list[i].beforeStickLoop(kb, outerIndices);
+}
+
+void UnifiedStickSupportList::prefetchAhead(
+    KrnlBuilder &kb, DimsExpr &outerIndices, int64_t sticksAhead) {
+  for (UnifiedStickSupport &uss : list)
+    uss.prefetchAhead(kb, outerIndices, sticksAhead);
 }
 
 void UnifiedStickSupportList::beforeCompute(
