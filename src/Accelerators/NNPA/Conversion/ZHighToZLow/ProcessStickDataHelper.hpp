@@ -83,14 +83,6 @@ public:
   // stick).
   void beforeStickLoop(KrnlBuilder &kb, DimsExpr &outerIndices);
 
-  // Prefetch the stick sticksAhead sticks after the current one (outerIndices,
-  // as given to beforeStickLoop) along the innermost dim, for a read stick
-  // reference; nothing for the others. Consecutive sticks of the innermost dim
-  // are 4K apart, a stride that hardware prefetch may not detect. Emits code
-  // only when prefetch is enabled (--disable-memref-prefetch=false).
-  void prefetchAhead(
-      KrnlBuilder &kb, DimsExpr &outerIndices, int64_t sticksAhead);
-
   // Perform the read and the write operations as needed. Index
   // offsetWithinStick is the offset into the current stick. processing totVL =
   // archVL * unrollVL values at a time. Because vector registers cannot be
@@ -208,9 +200,6 @@ struct UnifiedStickSupportList {
   // innermost index goes from 0, 64, 128,... Different actions are performed
   // for read vs write reference, stick vs broadcast///
   void beforeStickLoop(KrnlBuilder &kb, DimsExpr &outerIndices);
-  // Mimic the prefetchAhead of a single USS, for each reference of the list.
-  void prefetchAhead(
-      KrnlBuilder &kb, DimsExpr &outerIndices, int64_t sticksAhead);
 
   void beforeCompute(
       KrnlBuilder &kb, IndexExpr offsetWithinStick, int64_t offsetWithinVector);
