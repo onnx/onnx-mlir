@@ -125,6 +125,14 @@ static bool use_cost_params = false;
 static void init_use_cost_params(void) {
   zdnnx_get_cost_params();
   use_cost_params = cost_params_from_env || is_z17();
+#ifdef ZDNNX_DEBUG
+  const char *used = "not used (not z17)";
+  if (cost_params_from_env)
+    used = "z17 values with ZDNNX_COST_PARAMS";
+  else if (use_cost_params)
+    used = "z17 values";
+  printf("[zdnnx] cost params: %s\n", used);
+#endif
 }
 
 bool zdnnx_use_cost_params(void) {

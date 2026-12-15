@@ -45,12 +45,65 @@ static uint32_t zdnnx_min_num_threads_per_zaiu = 0;
 // process with several OpenMP runtimes, such as the libgomp that PyTorch loads
 // or the libomp linked into each model, the first runtime to start binds that
 // thread to one chip, and the later ones confine all their threads to it.
-// KMP_AFFINITY=granularity=socket,scatter,norespect, which only libomp reads,
-// makes each libomp use all the CPUs. It also ignores a mask set by taskset, so
-// it suits a process that owns the machine. With reset instead of norespect,
-// libomp keeps that mask and restores the initial thread's mask after each
-// outermost region, at about 1 us more per region. Without placement, the
-// threads may share chips.
+// KMP_AFFINITY=granularity=socket,scatter,reset, which only libomp reads, keeps
+// that mask, including one set by taskset, and restores the initial thread's
+// mask after each outermost region, so that the next runtime sees it too, at
+// about 1.3 us more per region. With norespect instead of reset, each libomp
+// uses all the CPUs and ignores that mask, which suits a process that owns the
+// machine. Without placement, the threads may share chips.
+//
+// When there are several zAIU threads and none of OMP_PLACES, OMP_PROC_BIND,
+// GOMP_CPU_AFFINITY and KMP_AFFINITY is set, set
+// KMP_AFFINITY=granularity=socket,scatter,reset as the default of the libomp
+// linked into this model, which no other model or library uses. libomp sets up
+// its places at its first parallel region or query of places, so this must be
+// called before, from zdnnx_init. Warn once if the places of the threads all
+// have the same CPUs: there is at most one place with libgomp without
+// OMP_PLACES, with OMP_PROC_BIND=false, or with OMP_PLACES=sockets when another
+// runtime has bound the initial thread to a chip, and KMP_AFFINITY scatter
+// without reset or norespect then gives one place per CPU of that chip, each
+// with the whole chip.
+#ifdef ZDNNX_WITH_OMP_LLVM
+// Declared in LLVM's omp.h, but not in GCC's, which builds this file.
+extern void kmp_set_defaults(const char *str);
+#endif
+
+// The first CPU of OpenMP place p, or -1 if there is none. The places used
+// here are disjoint or equal, so two places with the same first CPU are equal.
+static int get_place_first_cpu(int p) {
+  int n = omp_get_place_num_procs(p);
+  int *ids = (n > 0) ? malloc(n * sizeof(int)) : NULL;
+  if (!ids)
+    return -1;
+  omp_get_place_proc_ids(p, ids);
+  int first = ids[0];
+  free(ids);
+  return first;
+}
+
+void zdnnx_init_placement() {
+  uint32_t num_threads = zdnnx_get_num_zaiu_threads();
+  if (num_threads <= 1)
+    return;
+#if defined(ZDNNX_WITH_OMP_LLVM) && defined(__linux__)
+  if (!getenv("OMP_PLACES") && !getenv("OMP_PROC_BIND") &&
+      !getenv("GOMP_CPU_AFFINITY") && !getenv("KMP_AFFINITY"))
+    kmp_set_defaults("KMP_AFFINITY=granularity=socket,scatter,reset");
+#endif
+  int num_places = omp_get_num_places();
+  int n = ((int)num_threads < num_places) ? (int)num_threads : num_places;
+  bool same_cpus = true;
+  for (int p = 1; p < n && same_cpus; ++p)
+    same_cpus = get_place_first_cpu(p) == get_place_first_cpu(0);
+  if (same_cpus)
+    fprintf(stderr,
+        "[zdnnx] Warning: the %u zAIU threads are not bound to distinct CPUs, "
+        "so they may share zAIUs. Set OMP_PLACES=sockets OMP_PROC_BIND=close, "
+        "or, in a process with other OpenMP runtimes or several models, "
+        "KMP_AFFINITY=granularity=socket,scatter,reset.\n",
+        num_threads);
+}
+
 uint32_t zdnnx_get_num_zaiu_threads() {
   if (zdnnx_num_zaiu_threads > 0)
     return zdnnx_num_zaiu_threads;
@@ -75,14 +128,6 @@ void zdnnx_set_num_zaiu_threads(uint32_t num_threads) {
   zdnnx_num_zaiu_threads = num_threads;
 }
 
-// Whether a tile with status s was computed, so that its output must be copied
-// to the full output: s is ZDNN_OK or a warning such as
-// ZDNN_ELEMENT_RANGE_VIOLATION, with which zDNN still writes the whole output.
-// The upper 16 bits of a status hold its kind (ZDNN_WARNING or an error).
-static bool is_tile_computed(zdnn_status s) {
-  return s == ZDNN_OK || ((uint32_t)s & 0xFFFF0000u) == ZDNN_WARNING;
-}
-
 // Record the status of a tile in *status, which ends with the first error of
 // the tiles, or if none failed, their first warning, as one call on the full
 // tensors would return.
@@ -92,7 +137,7 @@ static void record_tile_status(zdnn_status *status, zdnn_status tile_status) {
 #pragma omp critical(zdnnx_tile_status)
   {
     if (*status == ZDNN_OK ||
-        (is_tile_computed(*status) && !is_tile_computed(tile_status)))
+        (zdnnx_is_computed(*status) && !zdnnx_is_computed(tile_status)))
       *status = tile_status;
   }
 }
@@ -320,7 +365,7 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
       zdnnx_copy_data_to_tile(&tc);
       zdnn_status s = zdnnx_seq_matmul(&ta.data, &tb.data, &tc.data,
           transpose_a, transpose_b, op_type, &ty.data, is_bcast);
-      if (is_tile_computed(s))
+      if (zdnnx_is_computed(s))
         zdnnx_copy_data_to_full(&ty);
       zdnnx_free_tile_buffer(&ta);
       zdnnx_free_tile_buffer(&tb);
@@ -365,7 +410,7 @@ zdnn_status zdnnx_omp_matmul(const zdnn_ztensor *input_a,
             transpose_a, transpose_b, op_type, &ty.data, is_bcast);
 
         /* Copy the output tile at (0, 0, m, n) to the full output. */
-        if (is_tile_computed(s))
+        if (zdnnx_is_computed(s))
           zdnnx_copy_data_to_full(&ty);
 
         /* Free the B, C and Y tile buffers. */
@@ -475,7 +520,7 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
       zdnn_status s = zdnn_quantized_matmul_op(&ta.data, &tb.data, &tc.data,
           op_type, clip_min, clip_max, disable_clipping, dequantize,
           pre_computed, NULL, &ty.data);
-      if (is_tile_computed(s))
+      if (zdnnx_is_computed(s))
         zdnnx_copy_data_to_full(&ty);
       zdnnx_free_tile_buffer(&ta);
       zdnnx_free_tile_buffer(&tb);
@@ -521,7 +566,7 @@ zdnn_status zdnnx_omp_quantized_matmul(const zdnn_ztensor *input_a,
             pre_computed, NULL, &ty.data);
 
         /* Copy the output tile at (0, 0, m, n) to the full output. */
-        if (is_tile_computed(s))
+        if (zdnnx_is_computed(s))
           zdnnx_copy_data_to_full(&ty);
 
         /* Free the B, C and Y tile buffers. */
@@ -634,7 +679,7 @@ zdnn_status zdnnx_omp_unary_elementwise(const zdnn_ztensor *input,
 
           zdnn_status s = zdnnx_seq_unary_elementwise(
               &tx.data, scalar_input, &ty.data, op_type);
-          if (is_tile_computed(s))
+          if (zdnnx_is_computed(s))
             zdnnx_copy_data_to_full(&ty);
 
           // Free buffers.
@@ -732,7 +777,7 @@ zdnn_status zdnnx_omp_binary_elementwise(const zdnn_ztensor *input_a,
 
           zdnn_status s = zdnnx_seq_binary_elementwise(
               &ta.data, &tb.data, &ty.data, op_type);
-          if (is_tile_computed(s))
+          if (zdnnx_is_computed(s))
             zdnnx_copy_data_to_full(&ty);
 
           // Free buffers.
@@ -821,7 +866,7 @@ zdnn_status zdnnx_omp_softmax(const zdnn_ztensor *input, void *save_area,
 
       zdnnx_copy_data_to_tile(&tx);
       zdnn_status s = zdnnx_seq_softmax(&tx.data, NULL, act_func, &ty.data);
-      if (is_tile_computed(s))
+      if (zdnnx_is_computed(s))
         zdnnx_copy_data_to_full(&ty);
 
       // Free buffers.
@@ -866,7 +911,7 @@ static zdnn_status sdpa_3d_tile(sdpa_3d_split *s, uint32_t i4, uint32_t im4,
 
   zdnn_status status = zdnnx_seq_sdpa_3d(
       &tq.data, &tkt.data, &tmask.data, &tv.data, transpose_kt, &tout.data);
-  if (is_tile_computed(status))
+  if (zdnnx_is_computed(status))
     zdnnx_copy_data_to_full(&tout);
 
   zdnnx_free_tile_buffer(&tq);

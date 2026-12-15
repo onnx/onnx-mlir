@@ -21,6 +21,10 @@
 #include "zdnnx_ops.h"
 #include "zdnnx_ops_private.h"
 
+// Set the default placement of the zAIU threads if the user set none, and warn
+// if they are not bound to chips. Called by zdnnx_init.
+void zdnnx_init_placement();
+
 // Get the number of threads for multiple zAIUs.
 uint32_t zdnnx_get_num_zaiu_threads();
 

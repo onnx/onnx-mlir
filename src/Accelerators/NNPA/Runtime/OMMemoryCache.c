@@ -139,7 +139,11 @@ extern "C" {
 #define CACHE_USE_HUGE_PAGES 0
 #endif
 #define CACHE_MAX_BINS 256
-// Available buffers of a bin looked at for one of the requested locality.
+// Available buffers of a bin looked at for one of the requested locality, most
+// recently freed first; without a match, the most recently freed one is used.
+// Not tuned: a bin usually holds about one available buffer per place, so 32
+// covers the whole bin up to 32 places, and only bounds the scan, which runs
+// under the cache mutex, when a bin holds more.
 #define CACHE_LOCALITY_SCAN 32
 // Registry buckets (fixed, never resized): 1024, i.e. 8 KB of bucket heads.
 #define CACHE_REGISTRY_LOG2 10

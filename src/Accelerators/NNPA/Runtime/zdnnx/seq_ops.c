@@ -559,8 +559,11 @@ zdnn_status zdnnx_seq_matmul(const zdnn_ztensor *input_a,
 #define CACHED_SCRATCH_MIN_SIZE HUGE_PAGE_SIZE
 
 // Locality of the cache buffers of the calling thread: its OpenMP place, so
-// that a buffer is preferably reused on the chip that last used it, or -1 when
-// threads are not bound to places and may move.
+// that a buffer is preferably reused on the place that last used it, or -1 when
+// threads are not bound to places and may move. A place is a chip with the
+// recommended settings (OMP_PLACES=sockets, or KMP_AFFINITY with
+// granularity=socket). With OMP_PLACES=cores, it is a core, and a buffer is
+// preferably reused on the same core.
 static int get_cache_locality(void) {
 #ifdef ZDNNX_WITH_OMP
   return (omp_get_num_places() > 1) ? omp_get_place_num() : -1;
@@ -818,6 +821,19 @@ static void copy_rows(
           AIU_BYTES_PER_STICK);
 }
 
+// Status s of an op in the chains of the SDPA functions below, where each op
+// uses the outputs of the ops before it and the chain stops at the first error.
+// A warning, with which the op still computed its whole output
+// (zdnnx_is_computed), gives ZDNN_OK so that the chain goes on, and the first
+// one is kept in *warning, which the SDPA returns if no op failed.
+static zdnn_status continue_on_warning(zdnn_status s, zdnn_status *warning) {
+  if (s == ZDNN_OK || !zdnnx_is_computed(s))
+    return s;
+  if (*warning == ZDNN_OK)
+    *warning = s;
+  return ZDNN_OK;
+}
+
 // Basic SDPA: Output = Softmax(Q * KT + Mask) * V
 //
 // Dimension key: B=batches*heads, S=seq_len, SK=key_seq_len, H=head_dim,
@@ -841,7 +857,7 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
 #ifdef ZDNNX_DEBUG
   printf("[SDPA3D Basic, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
 #endif
-  zdnn_status status = ZDNN_OK;
+  zdnn_status status = ZDNN_OK, warning = ZDNN_OK;
 
   uint32_t B = zdnnx_get_transformed_dim(Q, E4);
   uint32_t S = zdnnx_get_transformed_dim(Q, E2);
@@ -864,6 +880,7 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
           Q, KT, &bias1, 0, 1, MATMUL_OP_ADDITION, &scores);
     else
       status = zdnnx_matmul_op(Q, KT, &bias1, MATMUL_OP_ADDITION, &scores);
+    status = continue_on_warning(status, &warning);
   }
   free_ztensor(&bias1);
 
@@ -873,7 +890,8 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   if (status == ZDNN_OK) {
     uint32_t BM = zdnnx_get_transformed_dim(mask, E4);
     if (BM == B) {
-      status = zdnnx_add(&scores, mask, &masked_scores);
+      status = continue_on_warning(
+          zdnnx_add(&scores, mask, &masked_scores), &warning);
     } else {
       // zdnn_add does not broadcast, so add mask entry b / H to each batch
       // element b of scores. Splitting along E4 only gives zero-copy views.
@@ -890,7 +908,8 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
         zdnnx_set_tile(&si_scores, &ts, NULL, b, 0, 0, 0);
         zdnnx_set_tile(&si_mask, &tm, NULL, b / H, 0, 0, 0);
         zdnnx_set_tile(&si_masked_scores, &tms, NULL, b, 0, 0, 0);
-        status = zdnnx_add(&ts.data, &tm.data, &tms.data);
+        status = continue_on_warning(
+            zdnnx_add(&ts.data, &tm.data, &tms.data), &warning);
       }
     }
   }
@@ -901,18 +920,22 @@ static zdnn_status sdpa_3d_basic(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
     status = create_3ds_ztensor(B, S, SK, &probs, NULL);
 
   if (status == ZDNN_OK)
-    status = zdnnx_softmax(&masked_scores, NULL, SOFTMAX_ACT_NONE, &probs);
+    status = continue_on_warning(
+        zdnnx_softmax(&masked_scores, NULL, SOFTMAX_ACT_NONE, &probs),
+        &warning);
   free_ztensor(&masked_scores);
 
   // output = probs * V
   if (status == ZDNN_OK)
     status = create_2ds_zero_bias(B, HV, &bias2);
   if (status == ZDNN_OK)
-    status = zdnnx_matmul_op(&probs, V, &bias2, MATMUL_OP_ADDITION, output);
+    status = continue_on_warning(
+        zdnnx_matmul_op(&probs, V, &bias2, MATMUL_OP_ADDITION, output),
+        &warning);
   free_ztensor(&bias2);
   free_ztensor(&probs);
 
-  return status;
+  return (status == ZDNN_OK) ? warning : status;
 }
 
 // SDPA with one query row (S = 1, e.g. in decoding):
@@ -939,7 +962,7 @@ static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
   printf(
       "[SDPA3D One Row, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
 #endif
-  zdnn_status status = ZDNN_OK;
+  zdnn_status status = ZDNN_OK, warning = ZDNN_OK;
 
   uint32_t B = zdnnx_get_transformed_dim(Q, E4);
   uint32_t SK = transpose_kt ? zdnnx_get_transformed_dim(KT, E2)
@@ -979,6 +1002,7 @@ static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
           Q, KT, bias, 0, 1, MATMUL_OP_ADDITION, &scores);
     else
       status = zdnnx_matmul_op(Q, KT, bias, MATMUL_OP_ADDITION, &scores);
+    status = continue_on_warning(status, &warning);
   }
   free_ztensor(&mask_rows);
 
@@ -991,8 +1015,9 @@ static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
   if (status == ZDNN_OK) {
     zero_padding_rows(&packed_scores);
     copy_rows(&scores, &packed_scores, B, 1);
-    status =
-        zdnnx_softmax(&packed_scores, NULL, SOFTMAX_ACT_NONE, &packed_probs);
+    status = continue_on_warning(
+        zdnnx_softmax(&packed_scores, NULL, SOFTMAX_ACT_NONE, &packed_probs),
+        &warning);
   }
   if (status == ZDNN_OK)
     copy_rows(&packed_probs, &scores, B, 1);
@@ -1003,11 +1028,13 @@ static zdnn_status sdpa_3d_one_row(const zdnn_ztensor *Q,
   if (status == ZDNN_OK)
     status = create_2ds_zero_bias(B, HV, &bias2);
   if (status == ZDNN_OK)
-    status = zdnnx_matmul_op(&scores, V, &bias2, MATMUL_OP_ADDITION, output);
+    status = continue_on_warning(
+        zdnnx_matmul_op(&scores, V, &bias2, MATMUL_OP_ADDITION, output),
+        &warning);
   free_ztensor(&bias2);
   free_ztensor(&scores);
 
-  return status;
+  return (status == ZDNN_OK) ? warning : status;
 }
 
 // clang-format off
@@ -1066,7 +1093,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
 #ifdef ZDNNX_DEBUG
   printf("[SDPA3D Flash, transpose_kt: %s]\n", transpose_kt ? "true" : "false");
 #endif
-  zdnn_status status = ZDNN_OK;
+  zdnn_status status = ZDNN_OK, warning = ZDNN_OK;
   uint32_t S = zdnnx_get_transformed_dim(Q, E2);
   uint32_t HV = zdnnx_get_transformed_dim(V, E1);
   // T tiles SK, the K and V rows.
@@ -1156,7 +1183,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
 
     zdnnx_tile tq, tkt, tmask, tv, tout;
 
-    for (uint32_t b = 0; b < num_tiles_batch; ++b) {
+    for (uint32_t b = 0; b < num_tiles_batch && status == ZDNN_OK; ++b) {
       zdnnx_set_tile(&si_q, &tq, NULL, b, 0, 0, 0);
       /* Copy if reuse is off. */
       zdnnx_copy_data_to_tile(&tq);
@@ -1174,27 +1201,43 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
       zdnnx_copy_data_to_tile(&tv);
 
       // 1. scores = Q * KT[0] + Mask[0]
-      call_zdnn_matmul_op(&tq.data, &tkt.data, &bias_qkt, false, transpose_kt,
-          MATMUL_OP_ADDITION, &scratch_tile, false);
-      zdnn_add(&scratch_tile, &tmask.data, &scratch_tile);
+      status = continue_on_warning(
+          call_zdnn_matmul_op(&tq.data, &tkt.data, &bias_qkt, false,
+              transpose_kt, MATMUL_OP_ADDITION, &scratch_tile, false),
+          &warning);
+      if (status == ZDNN_OK)
+        status = continue_on_warning(
+            zdnn_add(&scratch_tile, &tmask.data, &scratch_tile), &warning);
 
       // 2. max_row = row_max(scores) -- directly into max_row
-      zdnn_reduce(&scratch_tile, NULL, REDUCE_OP_MAXIMUM, &max_row_zt);
+      if (status == ZDNN_OK)
+        status = continue_on_warning(
+            zdnn_reduce(&scratch_tile, NULL, REDUCE_OP_MAXIMUM, &max_row_zt),
+            &warning);
 
       // 3. P = exp(scores - max_row)
-      broadcast_column_to_tile(&max_row_zt, &p_tile);
-      zdnn_sub(&scratch_tile, &p_tile, &p_tile);
-      zdnn_exp(&p_tile, &p_tile);
+      if (status == ZDNN_OK) {
+        broadcast_column_to_tile(&max_row_zt, &p_tile);
+        status = continue_on_warning(
+            zdnn_sub(&scratch_tile, &p_tile, &p_tile), &warning);
+      }
+      if (status == ZDNN_OK)
+        status = continue_on_warning(zdnn_exp(&p_tile, &p_tile), &warning);
 
       // 4. D = row_sum(P) -- directly into sum_row
-      zdnn_matmul_op(
-          &p_tile, &ones_zt, &bias_1, MATMUL_OP_ADDITION, &sum_row_zt);
+      if (status == ZDNN_OK)
+        status = continue_on_warning(zdnn_matmul_op(&p_tile, &ones_zt, &bias_1,
+                                         MATMUL_OP_ADDITION, &sum_row_zt),
+            &warning);
 
       // 5. O = P * V[0] -- directly into o_acc
-      zdnn_matmul_op(&p_tile, &tv.data, &bias_v, MATMUL_OP_ADDITION, &o_acc);
+      if (status == ZDNN_OK)
+        status = continue_on_warning(zdnn_matmul_op(&p_tile, &tv.data, &bias_v,
+                                         MATMUL_OP_ADDITION, &o_acc),
+            &warning);
 
       // -- Remaining tiles (c=1..N_t-1): full online softmax update.
-      for (uint32_t c = 1; c < num_tiles_sequence; ++c) {
+      for (uint32_t c = 1; c < num_tiles_sequence && status == ZDNN_OK; ++c) {
         // If the last tile is partial, allocate smaller intermediate buffers.
         // - ones_zt [1, T, 1]
         // - scratch_tile [1, S, T]
@@ -1238,61 +1281,79 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
 
         // 1. scores = Q * KT[c] + Mask[c]  [S, T]
         if (status == ZDNN_OK)
-          call_zdnn_matmul_op(&tq.data, &tkt.data, &bias_qkt, false,
-              transpose_kt, MATMUL_OP_ADDITION, &scratch_tile, false);
+          status = continue_on_warning(
+              call_zdnn_matmul_op(&tq.data, &tkt.data, &bias_qkt, false,
+                  transpose_kt, MATMUL_OP_ADDITION, &scratch_tile, false),
+              &warning);
         if (status == ZDNN_OK)
-          zdnn_add(&scratch_tile, &tmask.data, &scratch_tile);
+          status = continue_on_warning(
+              zdnn_add(&scratch_tile, &tmask.data, &scratch_tile), &warning);
 
         // 2. block_max = row_max(scores)  [S, 1]
         if (status == ZDNN_OK)
-          zdnn_reduce(&scratch_tile, NULL, REDUCE_OP_MAXIMUM, &block_max_zt);
+          status = continue_on_warning(zdnn_reduce(&scratch_tile, NULL,
+                                           REDUCE_OP_MAXIMUM, &block_max_zt),
+              &warning);
 
         // 3. Update running max via buffer swap.
         if (status == ZDNN_OK) {
           swap_ztensor_buffers(&old_max_zt, &max_row_zt);
-          zdnn_max(&old_max_zt, &block_max_zt, &max_row_zt);
+          status = continue_on_warning(
+              zdnn_max(&old_max_zt, &block_max_zt, &max_row_zt), &warning);
         }
 
         // 4. correction = exp(old_max - new_max)  [S, 1]
         if (status == ZDNN_OK)
-          zdnn_sub(&old_max_zt, &max_row_zt, &correction_zt);
+          status = continue_on_warning(
+              zdnn_sub(&old_max_zt, &max_row_zt, &correction_zt), &warning);
         if (status == ZDNN_OK)
-          zdnn_exp(&correction_zt, &correction_zt);
+          status = continue_on_warning(
+              zdnn_exp(&correction_zt, &correction_zt), &warning);
 
         // 5. D = D * correction
         if (status == ZDNN_OK)
-          zdnn_mul(&sum_row_zt, &correction_zt, &sum_row_zt);
+          status = continue_on_warning(
+              zdnn_mul(&sum_row_zt, &correction_zt, &sum_row_zt), &warning);
 
         // 6. P = exp(scores - max_row)  [S, T]
         if (status == ZDNN_OK)
           broadcast_column_to_tile(&max_row_zt, &p_tile);
         if (status == ZDNN_OK)
-          zdnn_sub(&scratch_tile, &p_tile, &p_tile);
+          status = continue_on_warning(
+              zdnn_sub(&scratch_tile, &p_tile, &p_tile), &warning);
         if (status == ZDNN_OK)
-          zdnn_exp(&p_tile, &p_tile);
+          status = continue_on_warning(zdnn_exp(&p_tile, &p_tile), &warning);
 
         // 7. D = D + row_sum(P)  (reuse block_max_zt as tile_rowsum)
         if (status == ZDNN_OK)
-          zdnn_matmul_op(
-              &p_tile, &ones_zt, &bias_1, MATMUL_OP_ADDITION, &block_max_zt);
+          status =
+              continue_on_warning(zdnn_matmul_op(&p_tile, &ones_zt, &bias_1,
+                                      MATMUL_OP_ADDITION, &block_max_zt),
+                  &warning);
         if (status == ZDNN_OK)
-          zdnn_add(&sum_row_zt, &block_max_zt, &sum_row_zt);
+          status = continue_on_warning(
+              zdnn_add(&sum_row_zt, &block_max_zt, &sum_row_zt), &warning);
 
         // 8. O = O * correction + P * V[c]
         if (status == ZDNN_OK) {
           broadcast_column_to_tile(&correction_zt, &pv_tmp);
-          zdnn_mul(&o_acc, &pv_tmp, &o_acc);
+          status =
+              continue_on_warning(zdnn_mul(&o_acc, &pv_tmp, &o_acc), &warning);
         }
         if (status == ZDNN_OK)
-          zdnn_matmul_op(
-              &p_tile, &tv.data, &bias_v, MATMUL_OP_ADDITION, &pv_tmp);
+          status =
+              continue_on_warning(zdnn_matmul_op(&p_tile, &tv.data, &bias_v,
+                                      MATMUL_OP_ADDITION, &pv_tmp),
+                  &warning);
         if (status == ZDNN_OK)
-          zdnn_add(&o_acc, &pv_tmp, &o_acc);
+          status =
+              continue_on_warning(zdnn_add(&o_acc, &pv_tmp, &o_acc), &warning);
       }
 
       // Restore full-size tile buffers after processing a tail tile so
       // that the next batch iteration starts with correctly-sized buffers.
-      if (has_tail_tile) {
+      // After an error, the loop over b stops, and they are only freed.
+      if (has_tail_tile && status == ZDNN_OK) {
         free_ztensor(&ones_zt);
         free_ztensor(&scratch_tile);
         free_ztensor(&p_tile);
@@ -1310,7 +1371,8 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
       if (status == ZDNN_OK) {
         broadcast_column_to_tile(&sum_row_zt, &pv_tmp);
         zdnnx_set_tile(&si_out, &tout, NULL, b, 0, 0, 0);
-        zdnn_div(&o_acc, &pv_tmp, &tout.data);
+        status = continue_on_warning(
+            zdnn_div(&o_acc, &pv_tmp, &tout.data), &warning);
         /* Copy if reuse is off. */
         zdnnx_copy_data_to_full(&tout);
       }
@@ -1331,7 +1393,7 @@ static zdnn_status flash_attention(const zdnn_ztensor *Q,
   free_ztensor(&max_row_zt);
   free_ztensor(&ones_zt);
   free(fp32_buf);
-  return status;
+  return (status == ZDNN_OK) ? warning : status;
 }
 
 zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
@@ -1362,7 +1424,7 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
   if (BM != BH) {
     assert(BH % BM == 0 && "BH must be divisible by BM for broadcasting");
     uint32_t H = BH / BM;
-    zdnn_status status = ZDNN_OK;
+    zdnn_status status = ZDNN_OK, warning = ZDNN_OK;
     zdnnx_split_info si_q, si_kt, si_mask, si_v, si_out;
     zdnnx_prepare_split_info(&si_q, Q, 1, 0, 0, 0, "SDPA3D bcast Q");
     zdnnx_prepare_split_info(&si_kt, KT, 1, 0, 0, 0, "SDPA3D bcast KT");
@@ -1380,8 +1442,10 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
       zdnnx_set_tile(&si_v, &tv, NULL, b, 0, 0, 0);
       zdnnx_copy_data_to_tile(&tv);
       zdnnx_set_tile(&si_out, &tout, NULL, b, 0, 0, 0);
-      status = flash_attention(&tq.data, &tkt.data, &tmask.data, &tv.data,
-          tile_size, transpose_kt, &tout.data);
+      status = continue_on_warning(
+          flash_attention(&tq.data, &tkt.data, &tmask.data, &tv.data, tile_size,
+              transpose_kt, &tout.data),
+          &warning);
       if (status == ZDNN_OK)
         zdnnx_copy_data_to_full(&tout);
       zdnnx_free_tile_buffer(&tq);
@@ -1390,7 +1454,7 @@ zdnn_status zdnnx_seq_sdpa_3d(const zdnn_ztensor *Q, const zdnn_ztensor *KT,
       zdnnx_free_tile_buffer(&tv);
       zdnnx_free_tile_buffer(&tout);
     }
-    return status;
+    return (status == ZDNN_OK) ? warning : status;
   }
 
   // Choose tile size T: aligned to 64.
