@@ -675,15 +675,15 @@ Value OnnxBuilder::where(
 Value OnnxBuilder::reshapeToNDim(
     Value val, int64_t N, bool collapseMostSignificant) const {
   // Get rank of the original shape and determine if we have anything to do.
-  int64_t rank = mlir::cast<RankedTensorType>(val.getType()).getRank();
+  auto valType = mlir::cast<RankedTensorType>(val.getType());
+  int64_t rank = valType.getRank();
   int64_t keep = N - 1; // 1 dim for collapsed dims, keep N -1 from original.
   assert(rank >= N && "Require rank >= N");
   if (rank == N)
     // No collapse is needed, return self.
     return val;
-  ArrayRef<int64_t> inputShape =
-      mlir::cast<ShapedType>(val.getType()).getShape();
-  Type elementType = getElementType(val.getType());
+  ArrayRef<int64_t> inputShape = valType.getShape();
+  Type elementType = valType.getElementType();
   // Dims that we keep are in [start, end), and dims that we collapse are in
   // [collapseBegin, collapseEnd).
   int64_t start, end, collapseBegin, collapseEnd;
@@ -694,7 +694,7 @@ Value OnnxBuilder::reshapeToNDim(
     collapseEnd = start;
   } else {
     start = 0;
-    end = N - 1;
+    end = keep;
     collapseBegin = end;
     collapseEnd = rank;
   }
@@ -721,21 +721,21 @@ Value OnnxBuilder::reshapeToNDim(
     return reshape(outputType, val, constantInt64(outputDims));
   // Otherwise, concat one value per output dim: -1 for a dynamic collapsed
   // dim, a constant for a static dim, and an onnx.Dim for a dynamic kept dim.
-  // Using onnx.Dim rather than Slice(Shape(val)) keeps val free of extra users
-  // and lets DimAnalysis relate the dims, also when this builder runs after
-  // the SimplifyShapeRelatedOps passes that turn onnx.Shape into onnx.Dim.
-  int64_t collapsedPos = collapseMostSignificant ? 0 : N - 1;
+  // Using onnx.Dim rather than Slice(Shape(val)) keeps val single-use and lets
+  // DimAnalysis relate the dims.
   SmallVector<Value, 4> newShapeVals;
-  for (int64_t i = 0; i < N; ++i) {
-    if (i == collapsedPos)
-      newShapeVals.emplace_back(constantInt64(
-          {ShapedType::isDynamic(collapsedDim) ? (int64_t)-1 : collapsedDim}));
-    else if (ShapedType::isDynamic(outputDims[i]))
-      newShapeVals.emplace_back(
-          dim(val, collapseMostSignificant ? start + i - 1 : i));
-    else
-      newShapeVals.emplace_back(constantInt64({outputDims[i]}));
-  }
+  auto addCollapsedVal = [&]() {
+    newShapeVals.emplace_back(constantInt64(
+        {ShapedType::isDynamic(collapsedDim) ? -1 : collapsedDim}));
+  };
+  if (collapseMostSignificant)
+    addCollapsedVal();
+  for (int64_t i = start; i < end; ++i)
+    newShapeVals.emplace_back(ShapedType::isDynamic(inputShape[i])
+                                  ? dim(val, i)
+                                  : constantInt64({inputShape[i]}));
+  if (!collapseMostSignificant)
+    addCollapsedVal();
   Type outputShapeType = RankedTensorType::get({N}, b().getI64Type());
   Value newShape = concat(outputShapeType, newShapeVals, /*axis*/ 0);
   return reshape(outputType, val, newShape);

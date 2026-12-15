@@ -1540,12 +1540,12 @@ public:
       K = create.onnx.transposeInt64(K, {0, 1, 3, 2});
 
     // Collapse the first two dimensions, then stickify with the 3DS layout.
-    // reshapeToNDim builds the new shape from constants and onnx.Dim (not
-    // onnx.Shape), which RemoveSameONNXDim later relates to the function
-    // arguments, so that the stick/unstick fusions still apply.
+    // reshapeToNDim uses onnx.Dim, not onnx.Shape, so the stick/unstick
+    // fusions still apply.
     StringAttr layout = rewriter.getStringAttr(LAYOUT_3DS);
     auto collapseAndStick = [&](Value val) {
-      Value val3D = create.onnx.reshapeToNDim(val, 3, /*collapseMostSig*/ true);
+      Value val3D =
+          create.onnx.reshapeToNDim(val, 3, /*collapseMostSignificant=*/true);
       return ZHighStickOp::create(rewriter, loc, val3D, layout);
     };
     Value stickQ = collapseAndStick(scaledQ);
