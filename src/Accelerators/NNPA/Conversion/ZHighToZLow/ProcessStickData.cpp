@@ -171,27 +171,30 @@ void emitDynamicQuantizationLinearMinMaxFromStickifiedInput(
         };
 
         // A chunk of numVectors archVL vectors; vector i reduces into slot i.
-        // Load all the min/max slots first and store them last, with the
-        // input loads and conversions in between: loads after a store are not
-        // moved above it, and the slot store of one chunk is then right before
-        // its load in the next chunk.
+        // Order: load and convert the inputs, then load the min/max slots,
+        // compute, and store the slots last. Loads after a store are not
+        // moved above it, so all the loads come first. The input loads and
+        // conversions go before the slot loads to keep the slot loads away
+        // from the slot stores of the previous chunk (across the back-edge of
+        // the stick loop): a load right behind an older store to the same
+        // address is costly on Z (operand store compare).
         StickChunkFn processChunk = [&](const KrnlBuilder &b,
                                         IndexExpr offsetWithinStick,
                                         int64_t numVectors) {
           MDBuilder create(b);
           SmallVector<Value, 4> currMin(numVectors), currMax(numVectors);
           SmallVector<Value, 4> high(numVectors), low(numVectors);
+          // Load and convert the input values.
+          for (int64_t i = 0; i < numVectors; ++i) {
+            inputUSS.beforeCompute(create.krnl, offsetWithinStick, i);
+            inputUSS.get4xF32Vals(high[i], low[i]);
+          }
           // Load the min/max slots.
           for (int64_t i = 0; i < numVectors; ++i) {
             currMin[i] =
                 create.vec.loadIE(vec4xF32Type, minTmp, {slotOffset(i)});
             currMax[i] =
                 create.vec.loadIE(vec4xF32Type, maxTmp, {slotOffset(i)});
-          }
-          // Load and convert the input values.
-          for (int64_t i = 0; i < numVectors; ++i) {
-            inputUSS.beforeCompute(create.krnl, offsetWithinStick, i);
-            inputUSS.get4xF32Vals(high[i], low[i]);
           }
           // Compute the new min/max.
           for (int64_t i = 0; i < numVectors; ++i) {
