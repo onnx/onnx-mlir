@@ -2,8 +2,8 @@
 // RUN: onnx-mlir-opt -O3 --march=z16 --maccel=NNPA --fusion-op-stick-unstick %s -split-input-file | FileCheck %s --check-prefix=FUSED
 
 // Extended layout transform with half sticks (innermost dim of 32). CHECK lines
-// cover the hardcoded zhigh.ExtendedLayoutTransform op, FUSED lines the
-// onnx.Fused region.
+// cover --fusion-op-stick-unstick="disable-fused-op", where the chain is left
+// unfused; FUSED lines cover the onnx.Fused region.
 
 // -----
 
@@ -22,8 +22,14 @@ func.func @test_lt_32_split_transpose_merge_lt(%arg0: tensor<24x7x32xf16, #zhigh
 // mlir2FileCheck.py
 // CHECK-LABEL:  func.func @test_lt_32_split_transpose_merge_lt
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<24x7x32xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>> {
-// CHECK:           [[VAR_0_:%.+]] = "zhigh.ExtendedLayoutTransform"([[PARAM_0_]]) <{dlf16_to_f32 = false, reshape_merge_axis = 2 : si64, reshape_split_axis = 0 : si64, reshape_split_factor = 12 : si64, target_layout = "3DS", transpose_pattern = [0, 2, 1, 3]}> : (tensor<24x7x32xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>>
-// CHECK:           return [[VAR_0_]] : tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>>
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[2, 12, 7, 32]> : tensor<4xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<[2, 7, 384]> : tensor<3xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = "onnx.LayoutTransform"([[PARAM_0_]]) : (tensor<24x7x32xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<24x7x32xf16>
+// CHECK:           [[VAR_3_:%.+]] = "onnx.Reshape"([[VAR_2_]], [[VAR_0_]]) <{allowzero = 0 : si64}> : (tensor<24x7x32xf16>, tensor<4xi64>) -> tensor<2x12x7x32xf16>
+// CHECK:           [[VAR_4_:%.+]] = "onnx.Transpose"([[VAR_3_]]) <{perm = [0, 2, 1, 3]}> : (tensor<2x12x7x32xf16>) -> tensor<2x7x12x32xf16>
+// CHECK:           [[VAR_5_:%.+]] = "onnx.Reshape"([[VAR_4_]], [[VAR_1_]]) <{allowzero = 0 : si64}> : (tensor<2x7x12x32xf16>, tensor<3xi64>) -> tensor<2x7x384xf16>
+// CHECK:           [[VAR_6_:%.+]] = "onnx.LayoutTransform"([[VAR_5_]]) <{target_layout = #zhigh.layout<{dataLayout = "3DS"}>}> : (tensor<2x7x384xf16>) -> tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>>
+// CHECK:           return [[VAR_6_]] : tensor<2x7x384xf16, #zhigh.layout<{dataLayout = "3DS"}>>
 // CHECK:         }
 // FUSED-LABEL:  func.func @test_lt_32_split_transpose_merge_lt
 // FUSED:           [[VAR_0_:%.+]] = "onnx.Fused"([[PARAM_0_:%.+]]) <{kind = "zhigh.extended_layout_transform"}>

@@ -572,7 +572,6 @@ private:
 
       // Initialize array to -1 (unset marker).
       for (int i = 0; i < numSymbols; i++) {
-        Value indexVal = create.llvm.constant(int64Ty, static_cast<int64_t>(i));
         Value elemPtr = create.llvm.getElemPtr(getPointerType(context, int64Ty),
             int64Ty, symbolValuesArray, ArrayRef<LLVM::GEPArg>{i});
         create.llvm.store(
