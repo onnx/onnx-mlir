@@ -41,7 +41,7 @@ using namespace mlir;
 // Number of sticks ahead (along the innermost dim) to prefetch the read stick
 // references in IterateOverStickInputOutput. Only used when prefetch is
 // enabled (--disable-memref-prefetch=false, off by default).
-#define STICK_PREFETCH_DISTANCE 1
+#define STICK_PREFETCH_DISTANCE 4
 
 // Include necessary info from elementwise so as to gen code here.
 #include "src/Conversion/ONNXToKrnl/Math/Elementwise.hpp"
