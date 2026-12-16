@@ -48,8 +48,9 @@ cmake_host_system_information(RESULT OMP_BUILD_JOBS
 # Configure and build libomp in ${OMP_TOPDIR}/libomp-<kind>, with the same
 # generator and compilers as onnx-mlir. Only its omp target is built (no
 # tests, tools or docs), without OMPT (the tools interface; also turns off
-# libompd, which needs it). BUILD_ALWAYS makes a refreshed copy rebuild; the
-# libomp build itself is incremental.
+# libompd, which needs it). utils/sync-openmp-runtime.sh rewrites LLVM_COMMIT
+# at each refresh, which makes the build step rerun; the libomp build itself
+# is incremental.
 include(ExternalProject)
 function(add_libomp_build name kind extra_args)
   set(bin ${OMP_TOPDIR}/libomp-${kind})
@@ -68,13 +69,12 @@ function(add_libomp_build name kind extra_args)
                                 -DOPENMP_ENABLE_OMPT_TOOLS=OFF \
                                 ${extra_args} ${OMP_EXTRA_CMAKE_ARGS}"
     BUILD_COMMAND sh -c "cmake --build ${bin} --target omp --parallel ${OMP_BUILD_JOBS}"
-    BUILD_ALWAYS ON
     INSTALL_COMMAND ""
   )
+  ExternalProject_Add_StepDependencies(${name} build ${OMP_SRC_ROOT}/LLVM_COMMIT)
 endfunction()
 
-set(OMP_SHARED_NAME libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX})
-set(OMP_SHARED_LIB ${OMP_TOPDIR}/libomp-shared/openmp/runtime/src/${OMP_SHARED_NAME})
+set(OMP_SHARED_LIB ${OMP_SHARED_BUILD_SRC_DIR}/${OMP_SHARED_NAME})
 # On Linux, libomp's version script (exports_so.txt) exports only its C API.
 # On macOS nothing limits the exports, and libomp's weak C++ template
 # instances (e.g. __kmp_suspend_32<...>) would be exported: dyld merges weak

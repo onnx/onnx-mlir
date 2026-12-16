@@ -18,7 +18,12 @@ option(ONNX_MLIR_ENABLE_OPENMP
   ${ONNX_MLIR_ENABLE_OPENMP_DEFAULT})
 set(OMP_SUPPORTED ${ONNX_MLIR_ENABLE_OPENMP})
 
+# File name of the shared runtime, and the libomp build dir that produces it
+# (see add_libomp_build in src/Runtime/omp/CMakeLists.txt).
+set(OMP_SHARED_NAME libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX})
+set(OMP_SHARED_BUILD_SRC_DIR
+  ${ONNX_MLIR_BIN_ROOT}/src/Runtime/omp/libomp-shared/openmp/runtime/src)
+
 # The omp.h that the libomp build generates, for C code compiled with
 # -fopenmp (zDNNx). It exists once the ompruntime target is built.
-set(ONNX_MLIR_OMP_INCLUDE_DIR
-  ${ONNX_MLIR_BIN_ROOT}/src/Runtime/omp/libomp-shared/openmp/runtime/src)
+set(ONNX_MLIR_OMP_INCLUDE_DIR ${OMP_SHARED_BUILD_SRC_DIR})

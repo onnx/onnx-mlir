@@ -463,8 +463,7 @@ static bool useSharedOMPRuntime() {
     return false;
   static const bool found = [] {
     llvm::SmallString<256> lib(getLibraryPath());
-    llvm::sys::path::append(
-        lib, std::string("libompruntime") + OM_SHARED_LIB_EXT);
+    llvm::sys::path::append(lib, OM_OMP_RUNTIME_NAME);
     bool exists = llvm::sys::fs::exists(lib);
     if (!exists)
       llvm::errs() << "warning: " << lib

@@ -28,7 +28,7 @@ if [ ! -f "$LLVM_PROJECT/openmp/runtime/src/kmp.h" ] ; then
 fi
 
 COMMIT=$(git -C "$LLVM_PROJECT" rev-parse HEAD)
-EXPECTED=$(grep -o '[0-9a-f]\{40\}' "$ONNX_MLIR/utils/clone-mlir.sh" | head -1)
+EXPECTED=$(sed -n 's/.*git checkout \([0-9a-f][0-9a-f]*\).*/\1/p' "$ONNX_MLIR/utils/clone-mlir.sh" | head -1)
 if [ "$COMMIT" != "$EXPECTED" ] ; then
   echo "Warning: llvm-project is at $COMMIT,"
   echo "         but utils/clone-mlir.sh uses $EXPECTED."

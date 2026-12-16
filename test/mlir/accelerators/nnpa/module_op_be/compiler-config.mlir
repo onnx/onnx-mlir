@@ -13,4 +13,4 @@ module {
 }
 // CHECK: {{.*}} opt {{.*}} -o {{.*}}.bc
 // CHECK: {{.*}} llc {{.*}} {{.*}} {{.*}}.bc
-// CHECK: {{.*}} {{clang|c|g}}++{{.*}} {{.*}}.o -o {{.*}}.so -shared -fPIC {{(-Wl,--exclude-libs,libompruntime.a |-Wl,-z,now )?}}-L{{.*}}/lib -lRuntimeNNPA -lzdnn {{(-lompruntime |-l:libompruntime.a |-lgomp )?}}-lcruntime
+// CHECK: {{.*}} {{clang|c|g}}++{{.*}} {{.*}}.o -o {{.*}}.so -shared -fPIC {{(-Wl,--exclude-libs,libompruntime.a |-Wl,-z,now )?}}-L{{.*}}/lib -lRuntimeNNPA -lzdnn {{(-lompruntime |-l:libompruntime.a )?}}-lcruntime

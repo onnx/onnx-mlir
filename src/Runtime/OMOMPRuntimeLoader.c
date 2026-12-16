@@ -174,7 +174,6 @@ int omLoadOMPRuntimeNextTo(void) {
     return 0;
 
   char file[PATH_MAX], libDir[PATH_MAX];
-  file[0] = libDir[0] = '\0';
   Dl_info info;
   int found = dladdr((const void *)&omLoadOMPRuntimeNextTo, &info) &&
               info.dli_fname && strchr(info.dli_fname, '/') &&
@@ -182,15 +181,13 @@ int omLoadOMPRuntimeNextTo(void) {
   if (!found)
     found = executablePath(file);
   char *slash = found ? strrchr(file, '/') : NULL;
-  if (slash) {
-    // Strip the file name, keep its directory.
-    *slash = '\0';
-    if (snprintf(libDir, sizeof(libDir), "%s/../lib", file) >=
-        (int)sizeof(libDir))
-      libDir[0] = '\0';
-  } else {
-    file[0] = '\0';
-  }
+  if (!slash)
+    return load(NULL, NULL);
+  // Strip the file name, keep its directory.
+  *slash = '\0';
+  if (snprintf(libDir, sizeof(libDir), "%s/../lib", file) >=
+      (int)sizeof(libDir))
+    libDir[0] = '\0';
   return load(file, libDir);
 }
 
