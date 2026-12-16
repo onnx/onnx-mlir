@@ -77,6 +77,12 @@ extern "C" {
  * from compiled code. */
 OM_CACHE_INTERNAL void *OMCacheAlloc(size_t size);
 
+/* Same as OMCacheAlloc, for a buffer used at the given locality, an index >= 0
+ * that the caller chooses, such as a chip or an OpenMP place, or -1 for none.
+ * A cached buffer last handed out with the same locality is preferred.
+ * OMCacheAlloc(size) is OMCacheAllocLocal(size, -1). */
+OM_CACHE_INTERNAL void *OMCacheAllocLocal(size_t size, int locality);
+
 /* Return a buffer to the cache. A pointer that the cache does not own is
  * passed to free(), so any malloc'ed pointer is accepted. NULL is ignored.
  * The reverse does not hold: a buffer from OMCacheAlloc or OMCacheTryAlloc
@@ -102,8 +108,12 @@ void OMCacheTrim(void);
 /* Return a cached buffer of at least size bytes, or NULL if the request is
  * not in the cached range, the cache is disabled, or the allocation failed.
  * Buffers are at least 4 KB aligned, and on Linux 1 MB aligned from 1 MB up.
- * The caller handles NULL with its own allocator. Used by the zdnnx runtime. */
+ * The caller handles NULL with its own allocator. */
 OM_CACHE_INTERNAL void *OMCacheTryAlloc(size_t size);
+
+/* Same as OMCacheTryAlloc, with a locality as in OMCacheAllocLocal. Used by
+ * the zdnnx runtime. */
+OM_CACHE_INTERNAL void *OMCacheTryAllocLocal(size_t size, int locality);
 
 #ifdef __cplusplus
 }
