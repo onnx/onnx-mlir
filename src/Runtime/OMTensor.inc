@@ -469,8 +469,9 @@ void *omTensorGetAllocatedPtr(const OMTensor *tensor) {
 
 /* Helper function to get the ONNX data type C name string */
 static inline const char *getDataTypeName(OM_DATA_TYPE dataType) {
-  /* Prevent out of bound access to OM_DATA_TYPE_SIZE */
-  if ((int64_t)dataType < 0 || (int64_t)dataType > (int64_t)ONNX_TYPE_LAST)
+  /* Prevent out of bound access to OM_DATA_TYPE_NAME. A single unsigned
+     comparison also rejects negative values. */
+  if ((uint64_t)dataType > (uint64_t)ONNX_TYPE_LAST)
     return OM_DATA_TYPE_NAME[ONNX_TYPE_UNDEFINED];
   return OM_DATA_TYPE_NAME[dataType];
 }

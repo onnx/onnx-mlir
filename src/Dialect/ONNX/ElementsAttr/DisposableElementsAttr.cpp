@@ -190,7 +190,7 @@ std::unique_ptr<llvm::MemoryBuffer> DisposableElementsAttr::parse(
     // Reorder bytes from little-endian on big-endian platforms:
     std::unique_ptr<llvm::WritableMemoryBuffer> writeBuffer =
         llvm::WritableMemoryBuffer::getNewUninitMemBuffer(bytes.size());
-    DenseIntOrFPElementsAttr::convertEndianOfArrayRefForBEmachine(
+    DenseTypedElementsAttr::convertEndianOfArrayRefForBEmachine(
         {bytes.data(), bytes.size()}, writeBuffer->getBuffer(), type);
     return writeBuffer;
   }
@@ -213,7 +213,7 @@ void DisposableElementsAttr::printWithoutType(AsmPrinter &printer) const {
     } else {
       // Reorder raw bytes to little-endian on big-endian platforms:
       buffer.resize_for_overwrite(rawBytes.get().size());
-      DenseIntOrFPElementsAttr::convertEndianOfArrayRefForBEmachine(
+      DenseTypedElementsAttr::convertEndianOfArrayRefForBEmachine(
           rawBytes.get(), buffer, getType());
       ArrayRef<char> bufferRef(buffer);
       bytes = bufferRef;

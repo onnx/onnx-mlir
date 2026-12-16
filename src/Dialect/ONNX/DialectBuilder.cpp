@@ -660,83 +660,85 @@ Value OnnxBuilder::where(
 // significant dimensions and keep the N-1 least significant dimensions as is.
 //
 // e.g. val has type 2x3x4x5xf32
-// reshape(val, 3, true) -> reshape([-1, 4, 5], val, [-1, 4, 5])
-
+// reshape(val, 3, true) -> reshape(val, [6, 4, 5])
+//
 // When  "collapseMostSignificant" is false, then we collapse the R-N+1 least
 // significant dimensions and keep the N-1 most significant dimensions as is.
 //
-// e.g. reshape(val, 3, false) -> reshape([2, 3, -1], val, [2, 3, -1])
+// e.g. reshape(val, 3, false) -> reshape(val, [2, 3, 20])
+//
+// With dynamic dims, the shape is a concat of -1 for a dynamic collapsed dim,
+// constants for static dims, and onnx.Dim for dynamic kept dims, e.g. val of
+// type ?x3x?x5xf32:
+// reshape(val, 3, true) -> reshape(val, concat(-1, dim(val, 2), 5))
 
 Value OnnxBuilder::reshapeToNDim(
     Value val, int64_t N, bool collapseMostSignificant) const {
   // Get rank of the original shape and determine if we have anything to do.
-  int64_t rank = mlir::cast<RankedTensorType>(val.getType()).getRank();
+  auto valType = mlir::cast<RankedTensorType>(val.getType());
+  int64_t rank = valType.getRank();
   int64_t keep = N - 1; // 1 dim for collapsed dims, keep N -1 from original.
   assert(rank >= N && "Require rank >= N");
   if (rank == N)
     // No collapse is needed, return self.
     return val;
-  // Compute types.
-  ArrayRef<int64_t> inputShape =
-      mlir::cast<ShapedType>(val.getType()).getShape();
-  Type elementType = getElementType(val.getType());
-  Type inputShapeType = RankedTensorType::get({rank}, b().getI64Type());
-  Type keepShapeType = RankedTensorType::get({keep}, b().getI64Type());
-  Type outputShapeType = RankedTensorType::get({N}, b().getI64Type());
-  // Get input shape value.
-  Value inputShapeVals = shape(inputShapeType, val);
-  // Construct ONNX constants.
-  Value minusOneVal = constantInt64({-1});
-  // Shape values that we keep.
-  int64_t start = collapseMostSignificant ? rank - keep : 0; // Inclusive.
-  int64_t end = collapseMostSignificant ? rank : N - 1;      // Exclusive.
-  Value keepVals =
-      slice(keepShapeType, inputShapeVals, start, end, /*steps*/ 1);
-  // Compute the new collapsed dim if the old dims are static.
-  // Otherwise, concat -1 and keep vals
-  Value newShapeVals;
-  bool isStatic = true;
-  int64_t collapsedDim = 1;
+  ArrayRef<int64_t> inputShape = valType.getShape();
+  Type elementType = valType.getElementType();
+  // Dims that we keep are in [start, end), and dims that we collapse are in
+  // [collapseBegin, collapseEnd).
+  int64_t start, end, collapseBegin, collapseEnd;
   if (collapseMostSignificant) {
-    // NewShapeVal is [-1,M,N] where M & N are the kept vals from the input.
-    for (int64_t i = 0; i < start; ++i) {
-      if (ShapedType::isDynamic(inputShape[i])) {
-        isStatic = false;
-        break;
-      }
-      collapsedDim *= inputShape[i];
-    }
-    Value collapsedVal = minusOneVal;
-    if (isStatic)
-      collapsedVal = constantInt64({collapsedDim});
-    newShapeVals =
-        concat(outputShapeType, ValueRange({collapsedVal, keepVals}), 0);
+    start = rank - keep;
+    end = rank;
+    collapseBegin = 0;
+    collapseEnd = start;
   } else {
-    // NewShapeVal is [M,N,-1] where M & N are the kept vals from the input.
-    for (int64_t i = end; i < rank; ++i) {
-      if (ShapedType::isDynamic(inputShape[i])) {
-        isStatic = false;
-        break;
-      }
-      collapsedDim *= inputShape[i];
-    }
-    Value collapsedVal = minusOneVal;
-    if (isStatic)
-      collapsedVal = constantInt64({collapsedDim});
-    newShapeVals =
-        concat(outputShapeType, ValueRange({keepVals, collapsedVal}), 0);
+    start = 0;
+    end = keep;
+    collapseBegin = end;
+    collapseEnd = rank;
   }
-  // Shape inference will infer the correct shape later, thus use -1 for
-  // collapsed dims.
-  llvm::SmallVector<int64_t, 4> outputDims;
+  // The collapsed dim is a constant if all its dims are static; otherwise it
+  // is -1, and shape inference infers it later.
+  int64_t collapsedDim = 1;
+  for (int64_t i = collapseBegin; i < collapseEnd; ++i) {
+    if (ShapedType::isDynamic(inputShape[i])) {
+      collapsedDim = ShapedType::kDynamic;
+      break;
+    }
+    collapsedDim *= inputShape[i];
+  }
+  // Output dims: the collapsed dim, followed (or preceded) by the kept dims.
+  SmallVector<int64_t, 4> outputDims(
+      inputShape.begin() + start, inputShape.begin() + end);
   if (collapseMostSignificant)
-    outputDims.emplace_back(isStatic ? collapsedDim : ShapedType::kDynamic);
-  for (int i = start; i < end; ++i)
-    outputDims.emplace_back(inputShape[i]);
-  if (!collapseMostSignificant)
-    outputDims.emplace_back(isStatic ? collapsedDim : ShapedType::kDynamic);
+    outputDims.insert(outputDims.begin(), collapsedDim);
+  else
+    outputDims.emplace_back(collapsedDim);
   Type outputType = RankedTensorType::get(outputDims, elementType);
-  return reshape(outputType, val, newShapeVals);
+  // Fully static: a single constant shape.
+  if (llvm::none_of(outputDims, ShapedType::isDynamic))
+    return reshape(outputType, val, constantInt64(outputDims));
+  // Otherwise, concat one value per output dim: -1 for a dynamic collapsed
+  // dim, a constant for a static dim, and an onnx.Dim for a dynamic kept dim.
+  // Using onnx.Dim rather than Slice(Shape(val)) keeps val single-use and lets
+  // DimAnalysis relate the dims.
+  SmallVector<Value, 4> newShapeVals;
+  auto addCollapsedVal = [&]() {
+    newShapeVals.emplace_back(constantInt64(
+        {ShapedType::isDynamic(collapsedDim) ? -1 : collapsedDim}));
+  };
+  if (collapseMostSignificant)
+    addCollapsedVal();
+  for (int64_t i = start; i < end; ++i)
+    newShapeVals.emplace_back(ShapedType::isDynamic(inputShape[i])
+                                  ? dim(val, i)
+                                  : constantInt64({inputShape[i]}));
+  if (!collapseMostSignificant)
+    addCollapsedVal();
+  Type outputShapeType = RankedTensorType::get({N}, b().getI64Type());
+  Value newShape = concat(outputShapeType, newShapeVals, /*axis*/ 0);
+  return reshape(outputType, val, newShape);
 }
 
 // =============================================================================
