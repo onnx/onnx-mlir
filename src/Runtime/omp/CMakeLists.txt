@@ -47,7 +47,8 @@ cmake_host_system_information(RESULT OMP_BUILD_JOBS
 
 # Configure and build libomp in ${OMP_TOPDIR}/libomp-<kind>, with the same
 # generator and compilers as onnx-mlir. Only its omp target is built (no
-# tests, tools or docs). BUILD_ALWAYS makes a refreshed copy rebuild; the
+# tests, tools or docs), without OMPT (the tools interface; also turns off
+# libompd, which needs it). BUILD_ALWAYS makes a refreshed copy rebuild; the
 # libomp build itself is incremental.
 include(ExternalProject)
 function(add_libomp_build name kind extra_args)
@@ -63,6 +64,8 @@ function(add_libomp_build name kind extra_args)
                                 -S ${OMP_SRC_ROOT}/runtimes -B ${bin} \
                                 -DCMAKE_BUILD_TYPE=Release \
                                 -DLLVM_ENABLE_RUNTIMES=openmp \
+                                -DLIBOMP_OMPT_SUPPORT=OFF \
+                                -DOPENMP_ENABLE_OMPT_TOOLS=OFF \
                                 ${extra_args} ${OMP_EXTRA_CMAKE_ARGS}"
     BUILD_COMMAND sh -c "cmake --build ${bin} --target omp --parallel ${OMP_BUILD_JOBS}"
     BUILD_ALWAYS ON
