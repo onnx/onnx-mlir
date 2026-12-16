@@ -46,23 +46,24 @@ option(ZDNNX_WITH_OMP "Enable ZDNNX with OMP" OFF)
 if (ZDNNX_WITH_OMP)
   # zDNNx uses onnx-mlir's OpenMP runtime (libompruntime), the same one as
   # models compiled with --parallel: one OpenMP runtime for both. Its OpenMP
-  # code must be compiled by clang, which emits the __kmpc_* calls that the
-  # runtime implements (GCC emits GOMP_* calls, for libgomp).
+  # code is compiled with -fopenmp by the C compiler: clang emits __kmpc_*
+  # calls, gcc emits GOMP_* calls, and libomp implements both (its gcc
+  # compatibility layer, kmp_gsupport.cpp, exported on Linux). libgomp is
+  # never linked.
   if (NOT OMP_SUPPORTED)
     message(FATAL_ERROR "ZDNNX_WITH_OMP needs the OpenMP runtime "
       "(ONNX_MLIR_ENABLE_OPENMP=ON).")
   endif()
-  # Apple's clang is a clang that rejects -fopenmp.
+  # Apple's clang, for one, rejects -fopenmp.
   include(CheckCCompilerFlag)
   check_c_compiler_flag(-fopenmp ZDNNX_C_COMPILER_HAS_FOPENMP)
-  if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR
-      NOT ZDNNX_C_COMPILER_HAS_FOPENMP)
-    message(FATAL_ERROR "ZDNNX_WITH_OMP needs a clang that accepts -fopenmp "
-      "as the C compiler (CMAKE_C_COMPILER is ${CMAKE_C_COMPILER}, "
+  if (NOT ZDNNX_C_COMPILER_HAS_FOPENMP)
+    message(FATAL_ERROR "ZDNNX_WITH_OMP needs a C compiler that accepts "
+      "-fopenmp (CMAKE_C_COMPILER is ${CMAKE_C_COMPILER}, "
       "${CMAKE_C_COMPILER_ID}).")
   endif()
   add_compile_definitions(ZDNNX_WITH_OMP)
-  message(STATUS "zdnnx with OpenMP        : ON")
+  message(STATUS "zdnnx with OpenMP        : ON (${CMAKE_C_COMPILER_ID}, libompruntime)")
 else()
   message(STATUS "zdnnx with OpenMP        : OFF")
 endif()

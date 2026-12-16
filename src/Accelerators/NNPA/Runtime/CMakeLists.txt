@@ -31,9 +31,12 @@ add_onnx_mlir_library(RuntimeNNPA STATIC
 
 if (ZDNNX_WITH_OMP)
   set(C_COMPILE_OPTIONS "-O3;-fopenmp")
-  # omp.h comes from onnx-mlir's libomp build (see src/Runtime/omp).
-  target_include_directories(RuntimeNNPA PRIVATE ${ONNX_MLIR_OMP_INCLUDE_DIR})
   add_dependencies(RuntimeNNPA ompruntime)
+  # clang's omp.h comes from onnx-mlir's libomp build (see src/Runtime/omp),
+  # so that no LLVM built with OpenMP is needed; gcc uses its own omp.h.
+  if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_include_directories(RuntimeNNPA PRIVATE ${ONNX_MLIR_OMP_INCLUDE_DIR})
+  endif()
 else()
   set(C_COMPILE_OPTIONS "-O3")
 endif()
