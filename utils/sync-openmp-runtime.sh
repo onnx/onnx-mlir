@@ -36,9 +36,8 @@ fi
 
 # What the libomp build reads (configured through runtimes/, with
 # -DLLVM_ENABLE_RUNTIMES=openmp). Directories are copied whole, files alone.
-# The test, unittest, lit and gtest parts are read at configure time only:
-# upstream adds them unconditionally, but nothing in them is compiled for the
-# omp target.
+# libomp's tests are not copied (see STUBS below); llvm-lit is still read at
+# configure time by runtimes/.
 PATHS="
   openmp/CMakeLists.txt
   openmp/LICENSE.TXT
@@ -49,16 +48,11 @@ PATHS="
   openmp/runtime/cmake
   openmp/runtime/src
   openmp/runtime/tools
-  openmp/runtime/test/CMakeLists.txt
-  openmp/runtime/test/lit.site.cfg.in
-  openmp/runtime/test/Unit/lit.site.cfg.py.in
-  openmp/runtime/unittests
   runtimes
   cmake
   llvm/cmake/config.guess
   llvm/cmake/modules
   llvm/utils/llvm-lit
-  third-party/unittest
 "
 
 rm -rf "$DEST"
@@ -68,6 +62,17 @@ for p in $PATHS ; do
   cp -R "$LLVM_PROJECT/$p" "$DEST/$p"
 done
 find "$DEST" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+# libomp's runtime/CMakeLists.txt adds its test and unittest directories
+# unconditionally, and the unittests pull in gtest (third-party/unittest).
+# None of it is built for the omp target, so these two directories get a
+# one-line CMakeLists.txt of ours instead of upstream's (no test sources, no
+# gtest: about 80 files and 1.8 MB less).
+STUBS="openmp/runtime/test openmp/runtime/unittests"
+for d in $STUBS ; do
+  mkdir -p "$DEST/$d"
+  echo "# Stub written by onnx-mlir's utils/sync-openmp-runtime.sh: libomp's tests are not built." > "$DEST/$d/CMakeLists.txt"
+done
 
 echo "$COMMIT" > "$DEST/LLVM_COMMIT"
 
@@ -81,6 +86,10 @@ the OpenMP runtime (libomp), at the commit in \`LLVM_COMMIT\`. onnx-mlir builds
 its OpenMP runtime, \`libompruntime\`, from it (src/Runtime/omp), so that no
 llvm-project checkout is needed (light om_pyrt build) and every build uses the
 same runtime.
+
+The files are upstream's, except \`openmp/runtime/test/CMakeLists.txt\` and
+\`openmp/runtime/unittests/CMakeLists.txt\`: one-line stubs, since libomp's
+tests (and the gtest they need) are not copied.
 
 Do not edit these files. Refresh them with \`utils/sync-openmp-runtime.sh\`
 whenever the llvm-project commit in \`utils/clone-mlir.sh\` changes (see
