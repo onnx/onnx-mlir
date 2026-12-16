@@ -88,6 +88,16 @@ if os.path.exists(
 ):
     config.available_features.add("openmp")
 
+# --EmitJNI needs the JNI runtime (ONNX_MLIR_ENABLE_JNI, with Java found).
+if os.path.exists(
+    os.path.join(
+        os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir)),
+        "lib",
+        "javaruntime.jar",
+    )
+):
+    config.available_features.add("jni")
+
 # This is based on the same code in llvm and it is meant to determine what
 # the supported targets for llvm & friends are - this allow us to filter test
 # execution based on the available targets
