@@ -47,7 +47,8 @@ cmake_host_system_information(RESULT OMP_BUILD_JOBS
 
 # Configure and build libomp in ${OMP_TOPDIR}/libomp-<kind>, with the same
 # generator and compilers as onnx-mlir. Only its omp target is built (no
-# tests, tools or docs), without OMPT (the tools interface; also turns off
+# tests, tools or docs; libomp's Python tools write no __pycache__ into
+# third_party), without OMPT (the tools interface; also turns off
 # libompd, which needs it). utils/sync-openmp-runtime.sh rewrites LLVM_COMMIT
 # at each refresh, which makes the build step rerun; the libomp build itself
 # is incremental.
@@ -61,6 +62,7 @@ function(add_libomp_build name kind extra_args)
     TMP_DIR ${OMP_TOPDIR}/tmp-${kind}
     DOWNLOAD_COMMAND ""
     CONFIGURE_COMMAND sh -c "CC=${CMAKE_C_COMPILER} CXX=${CMAKE_CXX_COMPILER} \
+                             PYTHONDONTWRITEBYTECODE=1 \
                              cmake -G '${CMAKE_GENERATOR}' \
                                 -S ${OMP_SRC_ROOT}/runtimes -B ${bin} \
                                 -DCMAKE_BUILD_TYPE=Release \
@@ -68,7 +70,7 @@ function(add_libomp_build name kind extra_args)
                                 -DLIBOMP_OMPT_SUPPORT=OFF \
                                 -DOPENMP_ENABLE_OMPT_TOOLS=OFF \
                                 ${extra_args} ${OMP_EXTRA_CMAKE_ARGS}"
-    BUILD_COMMAND sh -c "cmake --build ${bin} --target omp --parallel ${OMP_BUILD_JOBS}"
+    BUILD_COMMAND sh -c "PYTHONDONTWRITEBYTECODE=1 cmake --build ${bin} --target omp --parallel ${OMP_BUILD_JOBS}"
     INSTALL_COMMAND ""
   )
   ExternalProject_Add_StepDependencies(${name} build ${OMP_SRC_ROOT}/LLVM_COMMIT)
