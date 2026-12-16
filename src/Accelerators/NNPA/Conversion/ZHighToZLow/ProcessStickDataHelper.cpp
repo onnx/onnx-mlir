@@ -114,7 +114,9 @@ void UnifiedStickSupport::initImpl(KrnlBuilder &kb, mlir::Value originalVal,
   isStick = isStickRef;
   isBuffer = originalShape.size() == 2 && originalShape[0] == 1 &&
              originalShape[1] == archVL;
-  if (isStick && !isBroadcast) {
+  // Stick references are accessed through a flattened [2, 64] view (all of
+  // them, including broadcast ones).
+  if (isStick) {
     // Overwrite memRefValue as a flattened [2, 64] view.
     // NHWC is accepted: its zTensor affine map is the same as 4D's, with the
     // stick along the innermost (C) dim. Its logical shape is NHWC, so the
@@ -152,8 +154,21 @@ void UnifiedStickSupport::beforeStickLoop(
   // Handling for broadcast or stick
   if (isBroadcast) {
     IndexExpr lit0 = LitIE(0);
-    DimsExpr accessFct = computeAccessFct(memRef, outerIndices, lit0);
-    Value scalar = create.krnl.loadIE(memRef, accessFct);
+    DimsExpr accessFct = computeAccessFct(originalMemRef, outerIndices, lit0);
+    Value scalar;
+    if (isStick) {
+      // Load the value through the [2, 64] view, at its stick and position
+      // within the stick. A load on the original memref (with its zTensor
+      // affine map) would get the wrong number of indices once the memrefs
+      // are normalized into their 6D layout.
+      Value offset =
+          create.krnl.getLinearOffsetIndexIE(originalMemRef, accessFct);
+      IndexExpr stickIndex = DimIE(offset).floorDiv(stickLen);
+      IndexExpr indexWithinStick = DimIE(offset) % stickLen;
+      scalar = create.krnl.loadIE(memRef, {stickIndex, indexWithinStick});
+    } else {
+      scalar = create.krnl.loadIE(memRef, accessFct);
+    }
     if (isStick) {
       Type f16Type = create.getBuilder().getF16Type();
       VectorType vecF16Type = VectorType::get({archVL}, f16Type);
