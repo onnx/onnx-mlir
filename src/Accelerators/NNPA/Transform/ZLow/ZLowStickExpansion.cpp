@@ -147,27 +147,24 @@ public:
     DimsExpr outputDims;
     create.krnlIE.getShapeAsSymbols(alloc, outputDims);
 
-    DimsExpr lbs(outputDims.size(), LitIE(0));
-    DimsExpr ubs = outputDims;
-    IterateOverStickInputData<KrnlBuilder>(/* Affine, fine to use Krnl.*/
-        create.krnl, op, lbs, ubs, outputDims, unstickOp.getLayoutAttr(), input,
-        alloc, /*unroll*/ 4, enableParallel, PREFETCH_CSU,
-        [&](const KrnlBuilder &b, SmallVectorImpl<Value> &vecOfF32Vals,
-            DimsExpr &loopIndices) {
-          MultiDialectBuilder<VectorBuilder> create(b);
-          // Save the vectors of vecOfF32Vals in consecutive values of alloc.
-          int64_t size = vecOfF32Vals.size();
-          for (int64_t i = 0; i < size; ++i) {
-            Value val = vecOfF32Vals[i];
-            IndexExpr offset = LitIE(4 * i); // Vector of float have 4 values.
-            create.vec.storeIE(val, alloc, loopIndices, {offset.getValue()});
-          }
-        },
-        [&](const KrnlBuilder &b, mlir::Value scalarF32Val,
-            DimsExpr &loopIndices) {
-          // Save scalar value in alloc.
-          b.storeIE(scalarF32Val, alloc, loopIndices);
-        });
+    // References: the stick input (read) and the normal output (write). The
+    // memref types do not carry the zTensor layout, so it is given.
+    UnifiedStickSupportList stickCS;
+    stickCS.addRead(create.krnl, input, unstickOp.getLayoutAttr());
+    stickCS.addWrite(create.krnl, alloc, /*normal*/ StringAttr(),
+        /*disableSaturation*/ true);
+    // Unstick: the output is the input, converted from dlf16 to f32.
+    UnifiedStickSupportList::IterateFctOver4xF32 identity =
+        [](const KrnlBuilder &b, SmallVectorImpl<Value> &inputOfF32Vals) {
+          return inputOfF32Vals[0];
+        };
+    // Work of one stick of 64 values, for the parallel decision: a conversion
+    // from dlf16 to f32, a load and a store per vector.
+    WorkMix workPerStick = WorkMix().addSimd(
+        {{GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}},
+        rewriter.getF32Type(), /*len=*/64);
+    IterateOverStickInputOutput(create.krnl, op, stickCS, alloc, outputDims,
+        /*unroll*/ 4, enableParallel, workPerStick, identity);
     rewriter.eraseOp(unstickOp);
     return success();
   }
