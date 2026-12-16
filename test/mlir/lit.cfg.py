@@ -77,8 +77,8 @@ config.substitutions.append(
     ("%onnx-mlir-home", os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir)))
 )
 
-# The OpenMP runtime library is built only when LLVM was built with OpenMP
-# (OMP_SUPPORTED); without it, --parallel generates no OpenMP code.
+# The OpenMP runtime library is built only with ONNX_MLIR_ENABLE_OPENMP
+# (OMP_SUPPORTED, on by default on Linux and macOS).
 if os.path.exists(
     os.path.join(
         os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir)),

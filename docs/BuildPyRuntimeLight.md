@@ -8,7 +8,7 @@ Traditionally, PyRuntimeC is built alongside the onnx-mlir compiler, which requi
 
 ## Prerequisites
 
-- CMake (version 3.15 or higher recommended)
+- CMake (version 3.26 or higher)
 - Python 3.x with pip
 - C++ compiler with C++17 support
 - onnx-mlir source code (cloned from repository)
@@ -39,6 +39,7 @@ pip install .
 This will:
 - Configure CMake with `-DONNX_MLIR_TARGET_TO_BUILD=OMPyRt`
 - Build the C++ extensions (PyRuntimeC, PyOMCompileC)
+- Build the shared OpenMP runtime (`libompruntime.so`, `.dylib` on macOS) from `third_party/llvm-openmp`, needed by models compiled with `--parallel`
 - Install the `om_pyrt` Python package
 
 ## Building with CMake (alternative)
@@ -123,6 +124,7 @@ In lightweight mode, only the following components are built:
 - **Python driver** (`src/Runtime/python`)
 - **Utility functions**
 - **third_party/pybind11**
+- **Shared OpenMP runtime** (`src/Runtime/omp`, from the libomp sources in `third_party/llvm-openmp`; no llvm-project needed). PyRuntimeC loads it before any model, so that all models in the process share one OpenMP runtime. Models compiled with `--omp-runtime=static` embed their own copy and do not need it. Turn it off with `-DONNX_MLIR_ENABLE_OPENMP=OFF`.
 
 The lightweight PyRuntimeC build is controlled by the CMake option: `ONNX_MLIR_TARGET_TO_BUILD=OMPyRt`
 

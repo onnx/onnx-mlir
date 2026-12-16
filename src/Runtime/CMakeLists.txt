@@ -119,5 +119,5 @@ if(WIN32)
     LLVMSupport
   )
 else()
-  target_link_libraries(OMExecutionSession PRIVATE dl)
+  target_link_libraries(OMExecutionSession PRIVATE dl pthread)
 endif()

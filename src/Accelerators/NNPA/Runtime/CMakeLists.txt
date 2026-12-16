@@ -31,6 +31,9 @@ add_onnx_mlir_library(RuntimeNNPA STATIC
 
 if (ZDNNX_WITH_OMP)
   set(C_COMPILE_OPTIONS "-O3;-fopenmp")
+  # omp.h comes from onnx-mlir's libomp build (see src/Runtime/omp).
+  target_include_directories(RuntimeNNPA PRIVATE ${ONNX_MLIR_OMP_INCLUDE_DIR})
+  add_dependencies(RuntimeNNPA ompruntime)
 else()
   set(C_COMPILE_OPTIONS "-O3")
 endif()

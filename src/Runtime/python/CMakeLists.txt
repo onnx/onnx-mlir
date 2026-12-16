@@ -100,6 +100,11 @@ target_link_libraries(PyRuntimeC
   )
 
 llvm_update_compile_flags(PyRuntimeC)
+# The shared OpenMP runtime goes next to PyRuntimeC (installed below), which
+# loads it before any model.
+if (OMP_SUPPORTED)
+  add_dependencies(PyRuntimeC ompruntime)
+endif()
 
 install(TARGETS PyRuntimeC
   DESTINATION lib
@@ -140,8 +145,7 @@ add_custom_target(OMCreateOMPyRtPackage
         COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/PyOMCompileC.*.so ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs
         DEPENDS PyRuntimeC PyOMCompileC
      )
-# Shared OpenMP runtime, loaded by PyRuntimeC before any model (built only
-# when LLVM has OpenMP).
+# Shared OpenMP runtime, loaded by PyRuntimeC before any model.
 if (OMP_SUPPORTED)
   add_custom_command(TARGET OMCreateOMPyRtPackage POST_BUILD
     COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX} ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs

@@ -27,7 +27,7 @@ same ONNX dialect:
 - `src/Tools/`: `onnx-mlir-opt` and other tools
 - `test/mlir/`: lit tests; `test/backend/`: ONNX backend tests; `test/numerical/`: numerical tests
 - `utils/`: scripts (`gen_onnx_mlir.py`, `fixLitTest.py`, `GroundLitTest.py`, ...)
-- `third_party/`: vendored submodules, not modified here
+- `third_party/`: vendored submodules, not modified here. Exception: `third_party/llvm-openmp` is a plain copy of the libomp sources, written only by `utils/sync-openmp-runtime.sh` (rerun at each llvm-project update)
 
 ## Build and test
 
