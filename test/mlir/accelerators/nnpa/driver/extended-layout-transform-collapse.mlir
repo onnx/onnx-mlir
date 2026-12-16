@@ -1,12 +1,12 @@
 // RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --printIR %s | FileCheck %s
 // RUN: onnx-mlir --march=z16 --maccel=NNPA --EmitZLowIR --parallel --disable-collapse --printIR %s | FileCheck --check-prefix=NOCOLLAPSE %s
 
-// Parallel region placement for zhigh.ExtendedLayoutTransform, the split +
-// transpose (+ merge) + dlf16/f32 conversion used around attention. Its loop
-// nest is the split source space with the innermost level tiled by sticks. The
-// pattern reads the global --parallel / --disable-collapse driver flags through
-// the NNPA accelerator, so it can only be exercised through the onnx-mlir
-// driver, not onnx-mlir-opt.
+// Parallel region placement for the zhigh.extended_layout_transform FusedOp
+// kind, the split + transpose (+ merge) + dlf16/f32 conversion used around
+// attention. Its loop nest is the split source space with the innermost level
+// tiled by sticks. The pattern reads the global --parallel / --disable-collapse
+// driver flags through the NNPA accelerator, so it can only be exercised
+// through the onnx-mlir driver, not onnx-mlir-opt.
 //
 // No GROUND directives: an NNPA model cannot run on a non-z host, so these are
 // compile-time assertions only.
@@ -19,8 +19,15 @@
 // BERT Q/K/V head split, [batch, seq, 768] -> [batch, 12, seq, 64]. The nest is
 // (batch, seq, 12, 1 stick). With a dynamic batch, the region used to sit on
 // batch alone, which runs on one thread at batch 1; collapse fuses batch x seq.
-func.func @split_heads_dyn_batch(%arg0: tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<?x12x?x64xf32> {
-  %0 = "zhigh.ExtendedLayoutTransform"(%arg0) {dlf16_to_f32 = true, reshape_merge_axis = -1 : si64, reshape_split_axis = 2 : si64, reshape_split_factor = 64 : si64, transpose_pattern = [0, 2, 1, 3]} : (tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<?x12x?x64xf32>
+func.func @split_heads_dyn_batch(%arg0: tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, %arg1: tensor<4xi64>) -> tensor<?x12x?x64xf32> {
+  %0 = "onnx.Fused"(%arg0, %arg1) <{kind = "zhigh.extended_layout_transform"}> ({
+  ^bb0(%arg2: tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, %arg3: tensor<4xi64>):
+    %1 = "onnx.LayoutTransform"(%arg2) : (tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<?x?x768xf16>
+    %2 = "onnx.Reshape"(%1, %arg3) <{allowzero = 0 : si64}> : (tensor<?x?x768xf16>, tensor<4xi64>) -> tensor<?x?x12x64xf16>
+    %3 = "onnx.Transpose"(%2) <{perm = [0, 2, 1, 3]}> : (tensor<?x?x12x64xf16>) -> tensor<?x12x?x64xf16>
+    %4 = "zhigh.DLF16ToF32"(%3) : (tensor<?x12x?x64xf16>) -> tensor<?x12x?x64xf32>
+    onnx.Yield %4 : tensor<?x12x?x64xf32>
+  }) {dlf16ToF32 = true, reshapeMergeAxis = -1 : i64, reshapeSplitAxis = 2 : i64, reshapeSplitFactor = 64 : i64, transposePattern = [0, 2, 1, 3]} : (tensor<?x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, tensor<4xi64>) -> tensor<?x12x?x64xf32>
   return %0 : tensor<?x12x?x64xf32>
 
 // CHECK-LABEL: func.func @split_heads_dyn_batch
@@ -38,8 +45,15 @@ func.func @split_heads_dyn_batch(%arg0: tensor<?x?x768xf16, #zhigh.layout<{dataL
 
 // Batch 1: the batch loop is never worth a region, so the dynamic seq loop is
 // parallelized alone, with or without collapse.
-func.func @split_heads_batch_1(%arg0: tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<1x12x?x64xf32> {
-  %0 = "zhigh.ExtendedLayoutTransform"(%arg0) {dlf16_to_f32 = true, reshape_merge_axis = -1 : si64, reshape_split_axis = 2 : si64, reshape_split_factor = 64 : si64, transpose_pattern = [0, 2, 1, 3]} : (tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<1x12x?x64xf32>
+func.func @split_heads_batch_1(%arg0: tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, %arg1: tensor<4xi64>) -> tensor<1x12x?x64xf32> {
+  %0 = "onnx.Fused"(%arg0, %arg1) <{kind = "zhigh.extended_layout_transform"}> ({
+  ^bb0(%arg2: tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, %arg3: tensor<4xi64>):
+    %1 = "onnx.LayoutTransform"(%arg2) : (tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>) -> tensor<1x?x768xf16>
+    %2 = "onnx.Reshape"(%1, %arg3) <{allowzero = 0 : si64}> : (tensor<1x?x768xf16>, tensor<4xi64>) -> tensor<1x?x12x64xf16>
+    %3 = "onnx.Transpose"(%2) <{perm = [0, 2, 1, 3]}> : (tensor<1x?x12x64xf16>) -> tensor<1x12x?x64xf16>
+    %4 = "zhigh.DLF16ToF32"(%3) : (tensor<1x12x?x64xf16>) -> tensor<1x12x?x64xf32>
+    onnx.Yield %4 : tensor<1x12x?x64xf32>
+  }) {dlf16ToF32 = true, reshapeMergeAxis = -1 : i64, reshapeSplitAxis = 2 : i64, reshapeSplitFactor = 64 : i64, transposePattern = [0, 2, 1, 3]} : (tensor<1x?x768xf16, #zhigh.layout<{dataLayout = "3DS"}>>, tensor<4xi64>) -> tensor<1x12x?x64xf32>
   return %0 : tensor<1x12x?x64xf32>
 
 // CHECK-LABEL: func.func @split_heads_batch_1

@@ -54,7 +54,9 @@ static bool checkEndianness(const char constPackIsLE) {
 
 // Forward declarations for helper functions.
 static int verifyFileSize(int fd, int64_t fileSize);
+#ifdef __MVS__
 static int mallocAndReadFile(void **constAddr, int fd, int64_t fileSize);
+#endif
 static int mmapAndReadFile(void **constAddr, int fd, int64_t fileSize);
 
 /// Load data from a binary file into memory.
@@ -218,6 +220,7 @@ static int verifyFileSize(int fd, int64_t fileSize) {
   return 0;
 }
 
+#ifdef __MVS__
 /// Load constants from file into memory using malloc/read.
 ///
 /// \param[in] constAddr Returned address to a global variable in the IR.
@@ -275,6 +278,7 @@ static int mallocAndReadFile(void **constAddr, int fd, int64_t fileSize) {
 
   return 0;
 }
+#endif // __MVS__
 
 /// Load constants from file into memory using mmap.
 ///

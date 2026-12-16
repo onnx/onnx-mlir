@@ -76,4 +76,12 @@ bool zdnnx_is_full_tile(zdnnx_tile *tile);
 bool zdnnx_is_full_buffer_reuse(zdnnx_split_info *split_info);
 void zdnnx_unreachable();
 
+// Whether an op that returned status s computed its whole output: s is ZDNN_OK
+// or a warning such as ZDNN_ELEMENT_RANGE_VIOLATION, with which zDNN still
+// writes the whole output. The upper 16 bits of a status hold its kind
+// (ZDNN_WARNING or an error).
+static inline bool zdnnx_is_computed(zdnn_status s) {
+  return s == ZDNN_OK || ((uint32_t)s & 0xFFFF0000u) == ZDNN_WARNING;
+}
+
 #endif // ZDNNX_ZDNNX_PRIVATE_H
