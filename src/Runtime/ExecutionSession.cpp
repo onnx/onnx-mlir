@@ -32,6 +32,7 @@
 #endif
 
 #include "ExecutionSession.hpp"
+#include "OMOMPRuntimeLoader.h"
 #include "OMTensorListHelper.hpp"
 #include "src/Runtime/OMTensorHelper.hpp"
 
@@ -134,6 +135,18 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
     throw ExecutionSessionException(
         "Cannot open library: '" + sharedLibPath + "'.");
 #else
+  // Before the model, load the shared OpenMP runtime (libompruntime.so, which
+  // models compiled with --parallel link by default) from next to this
+  // binary, unless a copy is already loaded. The model then binds to that
+  // copy, as does every later model: one OpenMP runtime for the process.
+  // This is done for every model, on purpose: whether the model needs the
+  // runtime is only known once it is loaded, which is too late. An unused
+  // copy costs one library load (libomp starts nothing before its first
+  // parallel region). Nothing found is not an error here (a model linked
+  // with --omp-runtime=static does not need it; dlopen reports a missing
+  // one).
+  omLoadOMPRuntimeNextTo(reinterpret_cast<const void *>(&omLoadOMPRuntime));
+
   // ToFix: copy the lock related code from llvm/lib/Support/DynamicLibrary.cpp.
   //
   // Use RTLD_LOCAL, not RTLD_GLOBAL. Every compiled model .so statically embeds

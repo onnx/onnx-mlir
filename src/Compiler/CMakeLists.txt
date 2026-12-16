@@ -264,5 +264,8 @@ find_path(OPENMP_INCLUDE_DIR
 )
 if(OPENMP_INCLUDE_DIR)
   add_dependencies(OMCompilerUtils ompruntime)
+  if (TARGET ompruntimeloader)
+    add_dependencies(OMCompilerUtils ompruntimeloader)
+  endif()
 endif()
 

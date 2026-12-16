@@ -116,6 +116,7 @@ auto printUsage = [](auto &out, const char *name) {
 
 // Include ONNX-MLIR Runtime support.
 #include "OnnxMlirRuntime.h"
+#include "src/Runtime/OMOMPRuntimeLoader.h"
 #include "src/Runtime/OMTensorHelper.hpp"
 #include "src/Runtime/OMTensorListHelper.hpp"
 
@@ -180,6 +181,9 @@ void usage(const char *name) {
 #if !LOAD_MODEL_STATICALLY
 void loadDLL(const string &name, const string &epName) {
   cout << "Load model file " << name << " with entry point " << epName << endl;
+  // Models compiled with --parallel need the shared OpenMP runtime: load it
+  // first, from the lib/ dir next to this binary's bin/ dir.
+  omLoadOMPRuntimeNextTo(reinterpret_cast<const void *>(&omLoadOMPRuntime));
   void *handle = dlopen(name.c_str(), RTLD_LAZY);
   if (!handle) {
     string qualifiedName = "./" + name;

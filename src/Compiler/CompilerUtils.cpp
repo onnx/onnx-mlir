@@ -481,25 +481,51 @@ static int genSharedLib(std::string sharedLibNameWithExt,
   if (enableDebugInfo || profileIR != onnx_mlir::ProfileIRs::None ||
       profileIRWithSig != onnx_mlir::ProfileIRs::None)
     sharedLibOpts.emplace_back("-g");
-  // The OpenMP runtime (libompruntime.a, a static libomp) is linked into
-  // every model. Keep its symbols private to the model, so that the model's
-  // OpenMP code always calls its own copy, even when the process has loaded
-  // another OpenMP runtime (e.g. PyTorch's libomp on macOS, or another
-  // model's copy). If the model exports them, the dynamic loader may bind
-  // the model's calls to the other copy: on macOS, dyld merges libomp's
-  // weak C++ template symbols across images, and the model crashes at its
-  // first parallel region with more than one thread.
+  // Now editing each individual lib in the libs vector of strings, possibly
+  // adding to sharedLibOpts as well depending on the individual lib and
+  // scenarios.
   for (std::string &lib : libs) {
-#if defined(__APPLE__)
-    if (lib == "ompruntime") {
-      lib = "-Wl,-hidden-l" + lib;
+    if (lib != "ompruntime") {
+      lib = "-l" + lib;
       continue;
     }
-#elif defined(__linux__)
-    if (lib == "ompruntime")
-      sharedLibOpts.emplace_back("-Wl,--exclude-libs,lib" + lib + ".a");
+    // The OpenMP runtime, needed by models compiled with --parallel. Both
+    // libompruntime.so/.dylib and libompruntime.a are in the library directory;
+    // --omp-runtime selects which one the model uses.
+    if (ompRuntime == OMPRuntimeShared) {
+      // Shared: the model depends on libompruntime.so, which the runtimes
+      // (ExecutionSession, RunONNXLib, OMModel.java) load before the model,
+      // so that all models in a process share one copy. "-lompruntime" picks
+      // the .so, which the linker prefers over the .a in the same directory.
+      // A JNI model's jar carries libompruntime and a small loader for it
+      // (see genJniJar). On systems without the shared runtime (only the .a
+      // is built), "-lompruntime" links the .a, as before.
+#if defined(__linux__)
+      // Bind all symbols at load time, so that a runtime lacking an entry
+      // point the model needs fails at dlopen with a message, instead of
+      // killing the process at the first call.
+      sharedLibOpts.emplace_back("-Wl,-z,now");
 #endif
-    lib = "-l" + lib;
+      lib = "-lompruntime";
+    } else {
+      // Static: libompruntime.a (a static libomp) is embedded in the model.
+      // Keep its symbols private to the model, so that the model's OpenMP
+      // code always calls its own copy, even when the process has loaded
+      // another OpenMP runtime (e.g. PyTorch's libomp on macOS, or another
+      // model's copy). If the model exports them, the dynamic loader may bind
+      // the model's calls to the other copy: on macOS, dyld merges libomp's
+      // weak C++ template symbols across images, and the model crashes at
+      // its first parallel region with more than one thread. Name the
+      // archive explicitly, since libompruntime.so sits next to it.
+#if defined(__APPLE__)
+      lib = "-Wl,-load_hidden," + getLibraryPath() + "/libompruntime.a";
+#elif defined(__linux__)
+      sharedLibOpts.emplace_back("-Wl,--exclude-libs,libompruntime.a");
+      lib = "-l:libompruntime.a";
+#else
+      lib = "-lompruntime";
+#endif
+    }
   }
   llvm::for_each(libDirs, [](std::string &libDir) { libDir = "-L" + libDir; });
 #ifdef __s390x__
@@ -579,12 +605,26 @@ static int genJniJar(const mlir::OwningOpRef<ModuleOp> &module,
   int rc;
   try {
     Command jar(getToolPath("jar", true), VerboseOutput);
-    rc = jar.appendStr("uf")
-             .appendStr(modelJniJarPath)
-             .appendStr("-C")
-             .appendStr(llvm::sys::path::parent_path(modelSharedLibPath).str())
-             .appendStr(llvm::sys::path::filename(modelSharedLibPath).str())
-             .exec();
+    jar.appendStr("uf")
+        .appendStr(modelJniJarPath)
+        .appendStr("-C")
+        .appendStr(llvm::sys::path::parent_path(modelSharedLibPath).str())
+        .appendStr(llvm::sys::path::filename(modelSharedLibPath).str());
+#if defined(__linux__) || defined(__APPLE__)
+    // A model linked with the shared OpenMP runtime needs libompruntime: the
+    // jar carries it, with the small JNI library that OMModel.java uses to
+    // load it before the model (unless another model already loaded a copy).
+    if (enableParallel && ompRuntime == OMPRuntimeShared) {
+#if defined(__APPLE__)
+      const std::string ext = ".dylib";
+#else
+      const std::string ext = ".so";
+#endif
+      for (const std::string lib : {"libompruntime", "libompruntimeloader"})
+        jar.appendStr("-C").appendStr(getLibraryPath()).appendStr(lib + ext);
+    }
+#endif
+    rc = jar.exec();
   } catch (const onnx_mlir::CommandException &error) {
     if (VerboseOutput) {
       std::string errorMessage = error.what();

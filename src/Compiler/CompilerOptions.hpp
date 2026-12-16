@@ -70,6 +70,12 @@ typedef enum {
 
 using ProfileIRs = InstrumentStages;
 
+/* How a model links the OpenMP runtime (with --parallel). */
+typedef enum {
+  OMPRuntimeShared, /* libompruntime.so, one copy shared by all models. */
+  OMPRuntimeStatic, /* libompruntime.a embedded and hidden in each model. */
+} OMPRuntimeKind;
+
 typedef enum {
   // clang-format off
   small,
@@ -148,6 +154,7 @@ extern std::string shapeInformationUB;                        // onnx-mlir only
 extern std::string shapeInformationLB;                        // onnx-mlir only
 extern std::string dimParams;                                 // onnx-mlir only
 extern ModelSize modelSize;                                   // onnx-mlir only
+extern OMPRuntimeKind ompRuntime;                            // onnx-mlir only
 extern bool storeConstantsToFile;                             // onnx-mlir only
 extern float constantsToFileTotalThreshold;                   // onnx-mlir only
 extern float constantsToFileSingleThreshold;                  // onnx-mlir only

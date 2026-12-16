@@ -119,6 +119,14 @@ if (SKBUILD)
     DESTINATION om_pyrt
     COMPONENT om_pyrt
   )
+  # Shared OpenMP runtime, loaded by PyRuntimeC before any model.
+  if (OMP_SUPPORTED)
+    install(FILES
+      ${ONNX_MLIR_LIBRARY_PATH}/libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX}
+      DESTINATION om_pyrt/libs
+      COMPONENT om_pyrt
+    )
+  endif()
 endif()
 
 # Target to prepare om_pyrt package
@@ -132,6 +140,14 @@ add_custom_target(OMCreateOMPyRtPackage
         COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/PyOMCompileC.*.so ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs
         DEPENDS PyRuntimeC PyOMCompileC
      )
+# Shared OpenMP runtime, loaded by PyRuntimeC before any model (built only
+# when LLVM has OpenMP).
+if (OMP_SUPPORTED)
+  add_custom_command(TARGET OMCreateOMPyRtPackage POST_BUILD
+    COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX} ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs
+  )
+  add_dependencies(OMCreateOMPyRtPackage ompruntime)
+endif()
 
 # Target to run om_pyrt package with newly built PyRuntimeC, not the new
 # model.so yet.

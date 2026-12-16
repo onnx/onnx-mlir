@@ -98,6 +98,7 @@ set_target_properties(OMDebugRuntime
 
 add_onnx_mlir_library(OMExecutionSession
   ExecutionSession.cpp
+  OMOMPRuntimeLoader.c
 
   EXCLUDE_FROM_OM_LIBS
 
