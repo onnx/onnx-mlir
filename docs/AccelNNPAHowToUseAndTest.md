@@ -10,6 +10,24 @@ Add following CMake option to build onnx-mlir for NNPA. Regarding build command 
 
 - `-DONNX_MLIR_ACCELERATORS=NNPA`
 
+## Run on several zAIUs
+
+Each processor chip has one zAIU, used by the cores of that chip. With `OMP_NUM_THREADS=N`, the runtime splits a large zAIU operation into tiles and runs them on N OpenMP threads. `OM_NUM_ZAIU_THREADS=N` sets the number of threads for the zAIU operations only. The threads use as many zAIUs as the chips they run on, so each thread should run on its own chip. The OpenMP placement settings decide where the threads run:
+
+| Process | Setting |
+|---|---|
+| A C or C++ program with one model and no other OpenMP runtime | `OMP_PLACES=sockets OMP_PROC_BIND=close` |
+| A process with other OpenMP runtimes or several models, such as Python with PyTorch, or the prefill and decode models of an LLM | `KMP_AFFINITY=granularity=socket,scatter,reset` |
+| The same, when the process owns the machine | `KMP_AFFINITY=granularity=socket,scatter,norespect` |
+
+When there are several zAIU threads and none of `OMP_PLACES`, `OMP_PROC_BIND`, `GOMP_CPU_AFFINITY` and `KMP_AFFINITY` is set, the runtime of each model uses `KMP_AFFINITY=granularity=socket,scatter,reset` for its libomp, so most processes need no setting. To leave the threads unbound, set `OMP_PROC_BIND=false`. The runtime prints a warning once per model when its threads are not bound to distinct CPUs, for example with `OMP_PROC_BIND=false`, or with `OMP_PLACES=sockets` or `KMP_AFFINITY=granularity=socket,scatter` in a process with several models.
+
+Why the setting depends on the process: each model links its own copy of the LLVM OpenMP runtime (libomp), and PyTorch loads the GNU one (libgomp). Each runtime builds its places from the CPU mask of the thread that starts it, usually the caller's thread, which has the whole machine, or the CPUs given by `taskset` or a cgroup. The first runtime that uses places binds the caller's thread to one chip, so a libomp that starts later on that thread sees only that chip and runs all its threads there. `KMP_AFFINITY` is read only by libomp, so it leaves libgomp alone. With `reset`, libomp restores the caller's mask after each outermost parallel region, so the next libomp sees the whole mask, at about 1.3 us more per region. With `norespect`, libomp ignores the caller's mask, including one set by `taskset` or a cgroup.
+
+In such a process, `OMP_PLACES=sockets` or `KMP_AFFINITY=granularity=socket,scatter` without `reset` or `norespect` puts all the threads of the later models on one chip, where they share one zAIU: on the prefill of granite-4.0-350m at sequence length 512 with 8 threads, `scatter` alone took 90.8 ms, against 58.4 ms with `norespect`. `reset` was 0-5% slower than `norespect` with batch size 8, mostly on short sequences.
+
+A process that loads several models loads several copies of libomp, which stops with `OMP: Error #15` unless `KMP_DUPLICATE_LIB_OK=TRUE` is set.
+
 ## Test
 
 ### Lit tests

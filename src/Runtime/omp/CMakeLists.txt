@@ -5,6 +5,15 @@ if(OMP_SUPPORTED)
   set_directory_properties(PROPERTIES EP_BASE ${OMP_TOPDIR})
   set(OPENMP_SOURCE_DIR ${LLVM_BUILD_MAIN_SRC_DIR}/../runtimes)
 
+  # The OpenMP runtime is configured as a separate project, so it does not see
+  # the -w that ONNX_MLIR_SUPPRESS_THIRD_PARTY_WARNINGS adds for third_party
+  # code. Pass it explicitly.
+  set(OMP_EXTRA_CMAKE_ARGS "")
+  if (ONNX_MLIR_SUPPRESS_THIRD_PARTY_WARNINGS AND
+      CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(OMP_EXTRA_CMAKE_ARGS "-DCMAKE_C_FLAGS=-w -DCMAKE_CXX_FLAGS=-w")
+  endif()
+
   include(ExternalProject)
   ExternalProject_Add(OMomp
     DOWNLOAD_DIR "."
@@ -22,7 +31,8 @@ if(OMP_SUPPORTED)
                                 -B ${OMP_TOPDIR}/openmp-build \
                                 -DCMAKE_BUILD_TYPE=Release \
                                 -DLIBOMP_ENABLE_SHARED=OFF \
-                                -DLLVM_ENABLE_RUNTIMES=openmp"
+                                -DLLVM_ENABLE_RUNTIMES=openmp \
+                                ${OMP_EXTRA_CMAKE_ARGS}"
 
     BUILD_COMMAND sh -c "cmake --build ${OMP_TOPDIR}/openmp-build --target omp"
     INSTALL_COMMAND ""
