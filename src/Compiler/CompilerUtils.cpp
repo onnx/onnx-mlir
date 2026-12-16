@@ -453,20 +453,49 @@ static int genJniObject(const mlir::OwningOpRef<ModuleOp> &module,
   return rc != 0 ? CompilerFailureInGenJniObj : CompilerSuccess;
 }
 
-// Link everything into a shared object.
-// Return 0 on success, error code on failure.
+// Whether a model that links the OpenMP runtime links its shared form:
+// --omp-runtime=shared and libompruntime.so/.dylib is in the library
+// directory. Without it (e.g. a package that ships only libompruntime.a),
+// "-lompruntime" would silently link the .a with its symbols exported, so the
+// static, hidden link is used instead (see ompRuntimeLinkArg), with a warning.
+static bool useSharedOMPRuntime() {
+  if (ompRuntime != OMPRuntimeShared)
+    return false;
+  static const bool found = [] {
+    llvm::SmallString<256> lib(getLibraryPath());
+    llvm::sys::path::append(
+        lib, std::string("libompruntime") + OM_SHARED_LIB_EXT);
+    bool exists = llvm::sys::fs::exists(lib);
+    if (!exists)
+      llvm::errs() << "warning: " << lib
+                   << " not found, embedding the static OpenMP runtime "
+                      "instead (as with --omp-runtime=static)\n";
+    return exists;
+  }();
+  return found;
+}
+
+// Whether the model being compiled depends on libompruntime.so: it links the
+// OpenMP runtime (added by --parallel, or by NNPA when onnx-mlir is built with
+// ZDNNX_WITH_OMP) in its shared form.
+static bool modelNeedsSharedOMPRuntime() {
+  return llvm::is_contained(
+             getCompilerConfig(CCM_SHARED_LIB_DEPS), "ompruntime") &&
+         useSharedOMPRuntime();
+}
+
 // Link argument for the OpenMP runtime, needed by models compiled with
-// --parallel. Both libompruntime.so/.dylib and libompruntime.a are in the
-// library directory; --omp-runtime selects which one the model uses. May add
-// to sharedLibOpts.
+// --parallel and by zDNNx with ZDNNX_WITH_OMP. Both libompruntime.so/.dylib
+// and libompruntime.a are in the library directory; --omp-runtime selects
+// which one the model uses. May add to sharedLibOpts.
 static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
-  if (ompRuntime == OMPRuntimeShared) {
+  if (useSharedOMPRuntime()) {
     // Shared: the model depends on libompruntime.so, which the runtimes
     // (ExecutionSession, RunONNXLib, OMModel.java) load before the model, so
     // that all models in a process share one copy (see OMOMPRuntimeLoader.c).
     // "-lompruntime" picks the .so, which the linker prefers over the .a in
-    // the same directory; on systems where only the .a is built, it links the
-    // .a, as before. A JNI model's jar carries libompruntime (see genJniJar).
+    // the same directory. A JNI model's jar carries libompruntime (see
+    // genJniJar).
 #if defined(__linux__)
     // Bind all symbols at load time, so that a runtime lacking an entry point
     // the model needs fails at dlopen with a message, instead of killing the
@@ -496,6 +525,8 @@ static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
 #endif
 }
 
+// Link everything into a shared object.
+// Return 0 on success, error code on failure.
 static int genSharedLib(std::string sharedLibNameWithExt,
     std::vector<std::string> opts, std::vector<std::string> objs,
     std::vector<std::string> libs, std::vector<std::string> libDirs) {
@@ -609,10 +640,11 @@ static int genJniJar(const mlir::OwningOpRef<ModuleOp> &module,
         .appendStr(llvm::sys::path::parent_path(modelSharedLibPath).str())
         .appendStr(llvm::sys::path::filename(modelSharedLibPath).str());
 #if defined(__linux__) || defined(__APPLE__)
-    // A model linked with the shared OpenMP runtime needs libompruntime: the
-    // jar carries it, with the small JNI library that OMModel.java uses to
-    // load it before the model (unless another model already loaded a copy).
-    if (enableParallel && ompRuntime == OMPRuntimeShared) {
+    // A model linked with the shared OpenMP runtime needs libompruntime (with
+    // --parallel, or for zDNNx with ZDNNX_WITH_OMP): the jar carries it, with
+    // the small JNI library that OMModel.java uses to load it before the
+    // model (unless another model already loaded a copy).
+    if (modelNeedsSharedOMPRuntime()) {
       for (const char *lib : {"libompruntime", "libompruntimeloader"})
         jar.appendStr("-C")
             .appendStr(getLibraryPath())

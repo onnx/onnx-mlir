@@ -71,7 +71,12 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 // Serializes the loads, so that two threads creating sessions at the same
 // time cannot load two copies.
@@ -133,14 +138,33 @@ static int load(const char *dir1, const char *dir2) {
 // extracted the libraries of the model jar.
 int omLoadOMPRuntime(const char *dir) { return load(dir, NULL); }
 
+// Absolute path of the running executable in path (PATH_MAX bytes). Returns
+// 0 if it cannot be found.
+static int executablePath(char *path) {
+#if defined(__APPLE__)
+  char exe[PATH_MAX];
+  uint32_t size = sizeof(exe);
+  return _NSGetExecutablePath(exe, &size) == 0 && realpath(exe, path) != NULL;
+#else
+  ssize_t n = readlink("/proc/self/exe", path, PATH_MAX - 1);
+  if (n <= 0)
+    return 0;
+  path[n] = '\0';
+  return 1;
+#endif
+}
+
 // Used by ExecutionSession and RunONNXLib. dladdr on one of this file's own
 // functions gives the file of the binary this loader is built into:
 // PyRuntimeC*.so for PyRuntime and om_pyrt (the library is installed next to
 // it), or the executable or shared library a C++ user linked ExecutionSession
 // into. Candidate directories: that file's directory, then its ../lib, for an
 // executable in bin/ (e.g. build/Debug/bin/run-onnx-lib with the library in
-// build/Debug/lib). For an executable, dli_fname may be the path it was
-// started with, possibly relative; it is used as is.
+// build/Debug/lib). The file is made absolute with realpath (it may be
+// relative, or a symlink into bin/). For the main executable, dli_fname is
+// the name it was started with (argv[0]): a bare name when found through
+// PATH, or a relative path that no longer resolves once the process changed
+// directory; then the executable's own path is used.
 int omLoadOMPRuntimeNextTo(void) {
   // Once a copy is loaded, skip the path work below.
   pthread_mutex_lock(&loadMutex);
@@ -149,25 +173,25 @@ int omLoadOMPRuntimeNextTo(void) {
   if (loaded)
     return 0;
 
-  char dir[PATH_MAX], libDir[PATH_MAX];
-  dir[0] = libDir[0] = '\0';
+  char file[PATH_MAX], libDir[PATH_MAX];
+  file[0] = libDir[0] = '\0';
   Dl_info info;
-  if (dladdr((const void *)&omLoadOMPRuntimeNextTo, &info) && info.dli_fname &&
-      strlen(info.dli_fname) < sizeof(dir)) {
-    strcpy(dir, info.dli_fname);
-    char *slash = strrchr(dir, '/');
-    if (slash) {
-      // Strip the file name, keep its directory.
-      *slash = '\0';
-      if (snprintf(libDir, sizeof(libDir), "%s/../lib", dir) >=
-          (int)sizeof(libDir))
-        libDir[0] = '\0';
-    } else {
-      // A bare file name has no directory to look in.
-      dir[0] = '\0';
-    }
+  int found = dladdr((const void *)&omLoadOMPRuntimeNextTo, &info) &&
+              info.dli_fname && strchr(info.dli_fname, '/') &&
+              realpath(info.dli_fname, file) != NULL;
+  if (!found)
+    found = executablePath(file);
+  char *slash = found ? strrchr(file, '/') : NULL;
+  if (slash) {
+    // Strip the file name, keep its directory.
+    *slash = '\0';
+    if (snprintf(libDir, sizeof(libDir), "%s/../lib", file) >=
+        (int)sizeof(libDir))
+      libDir[0] = '\0';
+  } else {
+    file[0] = '\0';
   }
-  return load(dir, libDir);
+  return load(file, libDir);
 }
 
 #else // Other systems: models embed the static runtime (--omp-runtime).
