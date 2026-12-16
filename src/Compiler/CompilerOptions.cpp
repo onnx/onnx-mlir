@@ -799,10 +799,11 @@ void setParallelOptHelpDefault(
 
 // The shared runtime is the default where the runtimes (ExecutionSession,
 // PyRuntime, om_pyrt) load it before the model: Linux and macOS.
+static constexpr OMPRuntimeKind ompRuntimeDefault =
 #if defined(__linux__) || defined(__APPLE__)
-#define OMP_RUNTIME_DEFAULT OMPRuntimeShared
+    OMPRuntimeShared;
 #else
-#define OMP_RUNTIME_DEFAULT OMPRuntimeStatic
+    OMPRuntimeStatic;
 #endif
 static llvm::cl::opt<OMPRuntimeKind, true> ompRuntimeOpt("omp-runtime",
     llvm::cl::desc(
@@ -818,7 +819,7 @@ static llvm::cl::opt<OMPRuntimeKind, true> ompRuntimeOpt("omp-runtime",
                          "Link libompruntime.so (shared by all models)."),
         clEnumValN(
             OMPRuntimeStatic, "static", "Embed libompruntime.a in the model.")),
-    llvm::cl::init(OMP_RUNTIME_DEFAULT), llvm::cl::cat(OnnxMlirOptions));
+    llvm::cl::init(ompRuntimeDefault), llvm::cl::cat(OnnxMlirOptions));
 
 static llvm::cl::opt<bool, true> disableCollapseOpt("disable-collapse",
     llvm::cl::desc(

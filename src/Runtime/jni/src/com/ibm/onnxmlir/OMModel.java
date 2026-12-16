@@ -161,9 +161,8 @@ public class OMModel {
 	    // which the jar carries with a small loader library. The loader keeps
 	    // a copy already in the process (loaded for another model, maybe from
 	    // another jar), or else loads the one extracted here. Then the model
-	    // binds to that copy: one OpenMP runtime for all models. Java cannot
-	    // do this itself: loading libompruntime by path from each jar would
-	    // load one copy per jar.
+	    // binds to that copy: one OpenMP runtime for all models (see
+	    // jniompruntime.c for why this needs a native loader).
 	    if (loader != null) {
 		System.load(loader.toString());
 		int rc = load_omp_runtime(tmpDir.toString());

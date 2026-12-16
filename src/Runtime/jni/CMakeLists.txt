@@ -83,21 +83,21 @@ if (ONNX_MLIR_ENABLE_JNI)
   # libompruntime unless a copy is already in the process (see
   # jniompruntime.c).
   if (OMP_SUPPORTED AND (CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin"))
-    add_library(ompruntimeloader SHARED
+    add_onnx_mlir_library(ompruntimeloader SHARED
       jniompruntime.c
       ${ONNX_MLIR_SRC_ROOT}/src/Runtime/OMOMPRuntimeLoader.c
-      )
-    target_include_directories(ompruntimeloader PRIVATE
-      ${ONNX_MLIR_SRC_ROOT}
+
+      EXCLUDE_FROM_OM_LIBS
+
+      INCLUDE_DIRS PRIVATE
       ${JAVA_INCLUDE_PATH}
       ${JAVA_INCLUDE_PATH2}
+
+      LINK_LIBS PRIVATE
+      jniruntime_header
+      dl
+      pthread
       )
-    target_link_libraries(ompruntimeloader PRIVATE jniruntime_header dl pthread)
-    set_target_properties(ompruntimeloader
-      PROPERTIES
-      LIBRARY_OUTPUT_DIRECTORY ${ONNX_MLIR_LIBRARY_PATH}
-      )
-    install(TARGETS ompruntimeloader DESTINATION lib)
   endif()
 
 endif()

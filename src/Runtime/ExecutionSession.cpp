@@ -135,17 +135,12 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
     throw ExecutionSessionException(
         "Cannot open library: '" + sharedLibPath + "'.");
 #else
-  // Before the model, load the shared OpenMP runtime (libompruntime.so, which
-  // models compiled with --parallel link by default) from next to this
-  // binary, unless a copy is already loaded. The model then binds to that
-  // copy, as does every later model: one OpenMP runtime for the process.
-  // This is done for every model, on purpose: whether the model needs the
-  // runtime is only known once it is loaded, which is too late. An unused
-  // copy costs one library load (libomp starts nothing before its first
-  // parallel region). Nothing found is not an error here (a model linked
-  // with --omp-runtime=static does not need it; dlopen reports a missing
-  // one).
-  omLoadOMPRuntimeNextTo(reinterpret_cast<const void *>(&omLoadOMPRuntime));
+  // Before the model, load the shared OpenMP runtime that models compiled
+  // with --parallel link by default, so that all models in the process share
+  // one copy (see OMOMPRuntimeLoader.c). Done for every model, since whether
+  // the model needs it is only known once the model is loaded; none found is
+  // not an error.
+  omLoadOMPRuntimeNextTo();
 
   // ToFix: copy the lock related code from llvm/lib/Support/DynamicLibrary.cpp.
   //
