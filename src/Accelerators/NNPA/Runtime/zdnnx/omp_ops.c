@@ -63,12 +63,17 @@ static uint32_t zdnnx_min_num_threads_per_zaiu = 0;
 // sets up its places at its first parallel region or query of places, so
 // this must be called before, from zdnnx_init; if another user of that libomp
 // already started it, the default has no effect, and the placement is the
-// one that user's settings gave. Warn once if the places of the threads all
-// have the same CPUs: there is at most one place with libgomp without
-// OMP_PLACES, with OMP_PROC_BIND=false, or with OMP_PLACES=sockets when another
-// runtime has bound the initial thread to a chip, and KMP_AFFINITY scatter
-// without reset or norespect then gives one place per CPU of that chip, each
-// with the whole chip.
+// one that user's settings gave. The default is also put in the environment
+// (KMP_AFFINITY, so also for child processes), so that the zDNNx of the next
+// model, which shares that libomp, sees it set and does not set it again
+// (libomp would print "OMP: Warning #229 ... ignored").
+//
+// Warn once if the places of the threads all have the same CPUs: there is at
+// most one place with libgomp without OMP_PLACES, with OMP_PROC_BIND=false, or
+// with OMP_PLACES=sockets when another runtime has bound the initial thread to
+// a chip, and KMP_AFFINITY scatter without reset or norespect then gives one
+// place per CPU of that chip, each with the whole chip.
+//
 // From libomp, which zDNNx with OpenMP always runs on. Declared in LLVM's
 // omp.h, but not in GCC's, used when gcc builds this file.
 extern void kmp_set_defaults(const char *str);
@@ -92,8 +97,10 @@ void zdnnx_init_placement() {
     return;
 #if defined(__linux__)
   if (!getenv("OMP_PLACES") && !getenv("OMP_PROC_BIND") &&
-      !getenv("GOMP_CPU_AFFINITY") && !getenv("KMP_AFFINITY"))
+      !getenv("GOMP_CPU_AFFINITY") && !getenv("KMP_AFFINITY")) {
     kmp_set_defaults("KMP_AFFINITY=granularity=socket,scatter,reset");
+    setenv("KMP_AFFINITY", "granularity=socket,scatter,reset", 0);
+  }
 #endif
   int num_places = omp_get_num_places();
   int n = ((int)num_threads < num_places) ? (int)num_threads : num_places;
