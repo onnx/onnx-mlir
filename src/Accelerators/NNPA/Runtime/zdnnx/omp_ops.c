@@ -69,10 +69,9 @@ static uint32_t zdnnx_min_num_threads_per_zaiu = 0;
 // runtime has bound the initial thread to a chip, and KMP_AFFINITY scatter
 // without reset or norespect then gives one place per CPU of that chip, each
 // with the whole chip.
-#ifdef ZDNNX_WITH_OMP_LLVM
-// Declared in LLVM's omp.h, but not in GCC's, which builds this file.
+// From libomp, which zDNNx with OpenMP always runs on. Declared in LLVM's
+// omp.h, but not in GCC's, used when gcc builds this file.
 extern void kmp_set_defaults(const char *str);
-#endif
 
 // The first CPU of OpenMP place p, or -1 if there is none. The places used
 // here are disjoint or equal, so two places with the same first CPU are equal.
@@ -91,7 +90,7 @@ void zdnnx_init_placement() {
   uint32_t num_threads = zdnnx_get_num_zaiu_threads();
   if (num_threads <= 1)
     return;
-#if defined(ZDNNX_WITH_OMP_LLVM) && defined(__linux__)
+#if defined(__linux__)
   if (!getenv("OMP_PLACES") && !getenv("OMP_PROC_BIND") &&
       !getenv("GOMP_CPU_AFFINITY") && !getenv("KMP_AFFINITY"))
     kmp_set_defaults("KMP_AFFINITY=granularity=socket,scatter,reset");
