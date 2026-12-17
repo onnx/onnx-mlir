@@ -9,11 +9,12 @@ jobs:
   build:
     runs-on: macos-15-intel
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         submodules: recursive
+        persist-credentials: false
 
-    - uses: actions/setup-python@v4
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.10'
 
@@ -34,7 +35,7 @@ jobs:
 
     - name: restore MLIR cache
       id: restore-mlir-cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/work/onnx-mlir/llvm-project
         key: ${{ runner.os }}-mlir-${{ hashFiles('**/clone-mlir.sh', '**/build-mlir.sh') }}-${{ steps.get-protobuf-version.outputs.protobuf_version }}
@@ -49,7 +50,7 @@ jobs:
     - name: save MLIR cache
       id: save-mlir-cache
       if: steps.restore-mlir-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/work/onnx-mlir/llvm-project
         key: ${{ steps.restore-mlir-cache.outputs.cache-primary-key }}
