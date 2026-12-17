@@ -4,7 +4,9 @@
 
 ## Reporting a Vulnerability
 
-If you believe you have found a security vulnerability in ONNX-MLIR, please report it privately using GitHub Security Advisories.
+Bugs that are easy to find with widely available tooling, including LLM-based code analysis, are considered publicly known. This includes mismatches between an operator's implementation in ONNX-MLIR, the ONNX specification and reference implementation, and the documentation. Please report these in a public issue or pull request.
+
+If you believe you have found a non-trivial security vulnerability in ONNX-MLIR that does not fall into the above category, please report it privately using GitHub Security Advisories.
 
 👉 Open a private report: https://github.com/onnx/onnx-mlir/security/advisories/new
 
