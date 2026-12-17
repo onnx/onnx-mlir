@@ -44,7 +44,7 @@ endif()
 # Note: consider to use a compile flag instead.
 option(ZDNNX_WITH_OMP "Enable ZDNNX with OMP" OFF)
 if (ZDNNX_WITH_OMP)
-  # zDNNx uses onnx-mlir's OpenMP runtime (libompruntime), the same one as
+  # zDNNx uses onnx-mlir's OpenMP runtime (libomp), the same one as
   # models compiled with --parallel: one OpenMP runtime for both. Its OpenMP
   # code is compiled with -fopenmp by the C compiler: clang emits __kmpc_*
   # calls, gcc emits GOMP_* calls, and libomp implements both (its gcc
@@ -63,7 +63,7 @@ if (ZDNNX_WITH_OMP)
       "${CMAKE_C_COMPILER_ID}).")
   endif()
   add_compile_definitions(ZDNNX_WITH_OMP)
-  message(STATUS "zdnnx with OpenMP        : ON (${CMAKE_C_COMPILER_ID}, libompruntime)")
+  message(STATUS "zdnnx with OpenMP        : ON (${CMAKE_C_COMPILER_ID}, libomp)")
 else()
   message(STATUS "zdnnx with OpenMP        : OFF")
 endif()

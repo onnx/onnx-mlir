@@ -454,10 +454,10 @@ static int genJniObject(const mlir::OwningOpRef<ModuleOp> &module,
 }
 
 // Whether a model that links the OpenMP runtime links its shared form:
-// --omp-runtime=shared and libompruntime.so/.dylib is in the library
-// directory. Without it (e.g. a package that ships only libompruntime.a),
-// "-lompruntime" would silently link the .a with its symbols exported, so the
-// static, hidden link is used instead (see ompRuntimeLinkArg), with a warning.
+// --omp-runtime=shared and the shared runtime (libomp.so/.dylib,
+// OM_OMP_RUNTIME_NAME) is in the library directory. Without it (e.g. a
+// package that ships only libompruntime.a), the static, hidden link is used
+// instead (see ompRuntimeLinkArg), with a warning.
 static bool useSharedOMPRuntime() {
   if (ompRuntime != OMPRuntimeShared)
     return false;
@@ -474,34 +474,38 @@ static bool useSharedOMPRuntime() {
   return found;
 }
 
-// Whether the model being compiled depends on libompruntime.so: it links the
-// OpenMP runtime (added by --parallel, or by NNPA when onnx-mlir is built with
-// ZDNNX_WITH_OMP) in its shared form.
+// Whether the model being compiled depends on the shared OpenMP runtime: it
+// links the OpenMP runtime (added by --parallel, or by NNPA when onnx-mlir is
+// built with ZDNNX_WITH_OMP) in its shared form.
 static bool modelNeedsSharedOMPRuntime() {
-  return llvm::is_contained(
-             getCompilerConfig(CCM_SHARED_LIB_DEPS), "ompruntime") &&
+  return llvm::is_contained(getCompilerConfig(CCM_SHARED_LIB_DEPS),
+             OM_OMP_RUNTIME_LIB_TOKEN) &&
          useSharedOMPRuntime();
 }
 
 // Link argument for the OpenMP runtime, needed by models compiled with
-// --parallel and by zDNNx with ZDNNX_WITH_OMP. Both libompruntime.so/.dylib
-// and libompruntime.a are in the library directory; --omp-runtime selects
-// which one the model uses. May add to sharedLibOpts.
+// --parallel and by zDNNx with ZDNNX_WITH_OMP (OM_OMP_RUNTIME_LIB_TOKEN in the
+// compiler config's libraries). Both forms are in the library directory, the
+// shared libomp.so/.dylib and libompruntime.a; --omp-runtime selects which one
+// the model uses. May add to sharedLibOpts.
 static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
   if (useSharedOMPRuntime()) {
-    // Shared: the model depends on libompruntime.so, which the runtimes
+    // Shared: the model depends on libomp.so, which the runtimes
     // (ExecutionSession, RunONNXLib, OMModel.java) load before the model, so
-    // that all models in a process share one copy (see OMOMPRuntimeLoader.c).
-    // "-lompruntime" picks the .so, which the linker prefers over the .a in
-    // the same directory. A JNI model's jar carries libompruntime (see
-    // genJniJar).
+    // that all models in a process share one copy, or reuse a libomp another
+    // library already loaded (see OMOMPRuntimeLoader.c). Linked by full path,
+    // so that no other libomp in the linker's search path is picked; the
+    // model records only its soname (Linux) or install name (macOS). A JNI
+    // model's jar carries the runtime (see genJniJar).
 #if defined(__linux__)
     // Bind all symbols at load time, so that a runtime lacking an entry point
     // the model needs fails at dlopen with a message, instead of killing the
     // process at the first call.
     sharedLibOpts.emplace_back("-Wl,-z,now");
 #endif
-    return "-lompruntime";
+    llvm::SmallString<256> lib(getLibraryPath());
+    llvm::sys::path::append(lib, OM_OMP_RUNTIME_NAME);
+    return lib.str().str();
   }
   // Static: libompruntime.a (a static libomp) is embedded in the model. Keep
   // its symbols private to the model, so that the model's OpenMP code always
@@ -510,8 +514,8 @@ static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
   // model exports them, the dynamic loader may bind the model's calls to the
   // other copy: on macOS, dyld merges libomp's weak C++ template symbols
   // across images, and the model crashes at its first parallel region with
-  // more than one thread. Name the archive explicitly, since
-  // libompruntime.so sits next to it.
+  // more than one thread. Name the archive explicitly, so that no shared
+  // library of the same name is picked.
 #if defined(__APPLE__)
   llvm::SmallString<256> archive(getLibraryPath());
   llvm::sys::path::append(archive, "libompruntime.a");
@@ -554,7 +558,8 @@ static int genSharedLib(std::string sharedLibNameWithExt,
       profileIRWithSig != onnx_mlir::ProfileIRs::None)
     sharedLibOpts.emplace_back("-g");
   for (std::string &lib : libs)
-    lib = (lib == "ompruntime") ? ompRuntimeLinkArg(sharedLibOpts) : "-l" + lib;
+    lib = (lib == OM_OMP_RUNTIME_LIB_TOKEN) ? ompRuntimeLinkArg(sharedLibOpts)
+                                            : "-l" + lib;
   llvm::for_each(libDirs, [](std::string &libDir) { libDir = "-L" + libDir; });
 #ifdef __s390x__
   llvm::SmallString<64> lds;
@@ -639,12 +644,12 @@ static int genJniJar(const mlir::OwningOpRef<ModuleOp> &module,
         .appendStr(llvm::sys::path::parent_path(modelSharedLibPath).str())
         .appendStr(llvm::sys::path::filename(modelSharedLibPath).str());
 #if defined(__linux__) || defined(__APPLE__)
-    // A model linked with the shared OpenMP runtime needs libompruntime (with
+    // A model linked with the shared OpenMP runtime needs libomp.so (with
     // --parallel, or for zDNNx with ZDNNX_WITH_OMP): the jar carries it, with
     // the small JNI library that OMModel.java uses to load it before the
-    // model (unless another model already loaded a copy).
+    // model (unless a copy is already loaded, e.g. for another model).
     if (modelNeedsSharedOMPRuntime()) {
-      for (const char *lib : {"libompruntime", "libompruntimeloader"})
+      for (const char *lib : {OM_OMP_RUNTIME_BASE_NAME, "libompruntimeloader"})
         jar.appendStr("-C")
             .appendStr(getLibraryPath())
             .appendStr(std::string(lib) + OM_SHARED_LIB_EXT);

@@ -1,17 +1,17 @@
 // Test that a model compiled with --parallel links the shared OpenMP runtime
-// by default (--omp-runtime=shared): the model needs libompruntime.so
-// (.dylib on macOS) and calls into it, instead of embedding its own copy. The
-// runtimes load libompruntime before the model, so all models in a process
-// share one OpenMP runtime.
+// by default (--omp-runtime=shared): the model needs libomp.so (.dylib on
+// macOS; its base name is %omp_runtime_name in lit) and calls into it,
+// instead of embedding its own copy. The runtimes load libomp before the
+// model, unless a copy is already loaded, so all models in a process share
+// one OpenMP runtime.
 
 // REQUIRES: openmp
 // REQUIRES: system-linux || system-darwin
 
 // RUN: onnx-mlir -O3 --parallel %s -o %t | FileCheck --check-prefix=COMPILE %s
 
-// The model depends on libompruntime, by its soname (Linux) or install name
-// (macOS).
-// RUN: llvm-objdump -p %t.so | FileCheck --check-prefix=NEEDED %s
+// The model depends on libomp, by its soname (Linux) or install name (macOS).
+// RUN: llvm-objdump -p %t.so | FileCheck --check-prefix=NEEDED -DOMPRT=%omp_runtime_name %s
 
 // The model calls the OpenMP runtime, but does not contain it.
 // RUN: llvm-nm --undefined-only %t.so | FileCheck --check-prefix=UNDEFINED %s
@@ -21,7 +21,7 @@
 
 // COMPILE: Compilation completed
 
-// NEEDED: {{NEEDED +libompruntime.so|name @rpath/libompruntime.dylib}}
+// NEEDED: {{(NEEDED +|name @rpath/)}}[[OMPRT]].{{so|dylib}}
 
 // UNDEFINED: __kmpc_fork_call
 

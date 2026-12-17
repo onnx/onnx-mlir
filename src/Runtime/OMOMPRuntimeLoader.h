@@ -9,9 +9,9 @@
 // =============================================================================
 //
 // Models compiled with --parallel (and --omp-runtime=shared, the default on
-// Linux and macOS) need libompruntime.so (.dylib on macOS). The runtimes load
-// it before loading a model, so that every model in the process binds to the
-// same copy: one OpenMP runtime, one thread pool.
+// Linux and macOS) need the shared OpenMP runtime, libomp.so (.dylib on
+// macOS). The runtimes load it before loading a model, so that every model in
+// the process binds to the same copy: one OpenMP runtime, one thread pool.
 //
 //===----------------------------------------------------------------------===//
 
@@ -19,23 +19,31 @@
 #define ONNX_MLIR_OM_OMP_RUNTIME_LOADER_H
 
 /* File name of the shared runtime, as built by src/Runtime/omp/CMakeLists.txt
- * and as the model names it. */
+ * and as the model names it (its soname on Linux, the last part of its
+ * install name on macOS). The base name is libomp's own, so that the runtime
+ * is shared with other libraries in the process. CMake sets it from
+ * ONNX_MLIR_OMP_RUNTIME_NAME (src/Runtime/omp/OMOpenMP.cmake); the default
+ * here is for code built without CMake (utils/build-run-onnx-lib.sh). */
+#ifndef OM_OMP_RUNTIME_BASE_NAME
+#define OM_OMP_RUNTIME_BASE_NAME "libomp"
+#endif
 #if defined(__APPLE__)
 #define OM_SHARED_LIB_EXT ".dylib"
 #else
 #define OM_SHARED_LIB_EXT ".so"
 #endif
-#define OM_OMP_RUNTIME_NAME "libompruntime" OM_SHARED_LIB_EXT
+#define OM_OMP_RUNTIME_NAME OM_OMP_RUNTIME_BASE_NAME OM_SHARED_LIB_EXT
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Make sure libompruntime is loaded, preferring the copy in `dir`.
+/* Make sure the shared OpenMP runtime is loaded, preferring the copy in `dir`.
  *
- * Linux and macOS: if a copy is already loaded (by any runtime, from any
- * directory), keep it; otherwise load `dir`/libompruntime.so (.dylib) by path.
- * A later model's dependency on libompruntime binds to the loaded copy.
+ * Linux and macOS: if a library of that name is already loaded (by any
+ * runtime or other library, from any directory), keep it; otherwise load
+ * `dir`/libomp.so (.dylib) by path. A later model's dependency on the runtime
+ * binds to the loaded copy.
  * The library stays loaded for the life of the process.
  *
  * Returns 0 when a copy is loaded after the call, 1 when none was found (not

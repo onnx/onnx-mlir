@@ -77,11 +77,10 @@ if (ONNX_MLIR_ENABLE_JNI)
     POSITION_INDEPENDENT_CODE TRUE
     )
 
-  # Small JNI library that a model jar carries next to libompruntime.so when
-  # the model links the shared OpenMP runtime (--omp-runtime=shared, the
-  # default on Linux and macOS): OMModel.java loads it first, and it loads
-  # libompruntime unless a copy is already in the process (see
-  # jniompruntime.c).
+  # Small JNI library that a model jar carries next to the shared OpenMP
+  # runtime (libomp.so) when the model links it (--omp-runtime=shared, the
+  # default on Linux and macOS): OMModel.java loads it first, and it loads the
+  # runtime unless a copy is already in the process (see jniompruntime.c).
   if (OMP_SUPPORTED AND (CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin"))
     add_onnx_mlir_library(ompruntimeloader SHARED
       jniompruntime.c
@@ -98,6 +97,8 @@ if (ONNX_MLIR_ENABLE_JNI)
       dl
       pthread
       )
+    target_compile_definitions(ompruntimeloader
+      PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
   endif()
 
 endif()

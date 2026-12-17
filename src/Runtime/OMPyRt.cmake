@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The shared OpenMP runtime (libompruntime), for models compiled with
+# The shared OpenMP runtime (libomp.so), for models compiled with
 # --parallel; libomp's sources are fetched at the llvm-project commit in
 # utils/clone-mlir.sh (see omp/CMakeLists.txt), no llvm-project needed.
 add_subdirectory(omp)
@@ -65,6 +65,9 @@ set_target_properties(OMExecutionSession
   PROPERTIES
   POSITION_INDEPENDENT_CODE TRUE
   )
+
+# The shared OpenMP runtime's name (see src/Runtime/omp/OMOpenMP.cmake).
+target_compile_definitions(OMExecutionSession PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
 
 # For linux, the dynamic library (dl) is used directly, while for Windows,
 # LLVMSupport is used for locks when dynamic library is loaded. 

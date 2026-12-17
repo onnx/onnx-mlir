@@ -158,7 +158,7 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
   // explicit dlsym(handle, ...) against each model's own handle.
   _sharedLibraryHandle = dlopen(sharedLibPath.c_str(), RTLD_LAZY | RTLD_LOCAL);
   if (!_sharedLibraryHandle) {
-    // dlerror says why, e.g. a missing libompruntime.so.
+    // dlerror says why, e.g. a missing libomp.so.
     const char *reason = dlerror();
     throw ExecutionSessionException("Cannot open library: '" + sharedLibPath +
                                     "': " + (reason ? reason : "unknown") +

@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The OpenMP runtime, libompruntime, used by models compiled with --parallel
-# and by zDNNx with ZDNNX_WITH_OMP: LLVM's libomp, built from llvm-project's
-# sources at the commit in utils/clone-mlir.sh. Built in two forms, both in
-# the library dir:
-#   libompruntime.a: embedded in models compiled with --omp-runtime=static.
-#   libompruntime.so (.dylib on macOS): linked by models compiled with
-#     --omp-runtime=shared, and loaded by the runtimes before the models, so
-#     that all models in a process share one OpenMP runtime (one thread pool,
-#     one place list). The name keeps it apart from any system or PyTorch
-#     libomp.so: a model never binds to an OpenMP runtime we did not build.
+# The OpenMP runtime used by models compiled with --parallel and by zDNNx
+# with ZDNNX_WITH_OMP: LLVM's libomp, built from llvm-project's sources at the
+# commit in utils/clone-mlir.sh. Built in two forms, both in the library dir:
+#   libompruntime.a: embedded, hidden, in models compiled with
+#     --omp-runtime=static. Its own name: it is private to each model.
+#   libomp.so (.dylib on macOS; ONNX_MLIR_OMP_RUNTIME_NAME, see
+#     OMOpenMP.cmake): linked by models compiled with --omp-runtime=shared,
+#     and loaded by the runtimes before the models, so that all models in a
+#     process share one OpenMP runtime (one thread pool, one place list).
+#     libomp's own name, so that a libomp another library already loaded is
+#     reused instead, and a library loaded later shares ours: two copies in
+#     a process abort with "OMP: Error #15", whatever their names.
 # The light (OMPyRt) build, which only runs models, builds only the shared one.
 # OMP_SUPPORTED comes from OMOpenMP.cmake; how LLVM itself was built (with or
 # without its OpenMP runtime) does not matter.
@@ -128,7 +130,8 @@ set(OMP_SHARED_LIB ${OMP_SHARED_BUILD_SRC_DIR}/${OMP_SHARED_NAME})
 # instances (e.g. __kmp_suspend_32<...>) would be exported: dyld merges weak
 # definitions across images, so another libomp in the process (PyTorch's)
 # could take them over, the crash that #3736 fixed for the static copy.
-set(OMP_SHARED_ARGS "-DLIBOMP_ENABLE_SHARED=ON -DLIBOMP_LIB_NAME=libompruntime")
+set(OMP_SHARED_ARGS
+  "-DLIBOMP_ENABLE_SHARED=ON -DLIBOMP_LIB_NAME=${ONNX_MLIR_OMP_RUNTIME_NAME}")
 if (APPLE)
   string(APPEND OMP_SHARED_ARGS
     " '-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-unexported_symbol,__Z*'")

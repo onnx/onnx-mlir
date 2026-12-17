@@ -72,9 +72,15 @@ using ProfileIRs = InstrumentStages;
 
 /* How a model links the OpenMP runtime (with --parallel). */
 typedef enum {
-  OMPRuntimeShared, /* libompruntime.so, one copy shared by all models. */
+  OMPRuntimeShared, /* libomp.so, one copy shared by all models. */
   OMPRuntimeStatic, /* libompruntime.a embedded and hidden in each model. */
 } OMPRuntimeKind;
+
+/* Entry of CCM_SHARED_LIB_DEPS meaning "the model needs the OpenMP runtime",
+ * added by --parallel and by NNPA's zDNNx with ZDNNX_WITH_OMP (or by the user
+ * with -lompruntime). A logical name, not a file: at link time it becomes the
+ * shared libomp or the static libompruntime.a, as --omp-runtime selects. */
+#define OM_OMP_RUNTIME_LIB_TOKEN "ompruntime"
 
 typedef enum {
   // clang-format off

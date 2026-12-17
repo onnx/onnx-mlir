@@ -76,6 +76,11 @@ llvm_config.add_tool_substitutions(tools, tool_dirs)
 onnx_mlir_home = os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir))
 config.substitutions.append(("%onnx-mlir-home", onnx_mlir_home))
 
+# Base name of the shared OpenMP runtime (ONNX_MLIR_OMP_RUNTIME_NAME, see
+# src/Runtime/omp/OMOpenMP.cmake), e.g. for FileCheck -D.
+omp_runtime_name = getattr(config, "omp_runtime_name", "") or "libomp"
+config.substitutions.append(("%omp_runtime_name", omp_runtime_name))
+
 # Features that depend on optional build products in lib/:
 #   openmp: the OpenMP runtime, built only with ONNX_MLIR_ENABLE_OPENMP
 #     (OMP_SUPPORTED, on by default on Linux and macOS).

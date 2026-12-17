@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Whether onnx-mlir builds its OpenMP runtime, libompruntime (.a and shared),
-# which models compiled with --parallel and zDNNx with ZDNNX_WITH_OMP use. It
-# is built from llvm-project's libomp sources (see src/Runtime/omp/
-# CMakeLists.txt), so it does not depend on how LLVM itself was built.
+# Whether onnx-mlir builds its OpenMP runtime, which models compiled with
+# --parallel and zDNNx with ZDNNX_WITH_OMP use, in two forms: libompruntime.a
+# and the shared libomp.so (.dylib on macOS; name set below). It is built from
+# llvm-project's libomp sources (see src/Runtime/omp/CMakeLists.txt), so it
+# does not depend on how LLVM itself was built.
 # Included by both the full and the light (OMPyRt) build, before the
 # directories that use OMP_SUPPORTED.
 
@@ -14,13 +15,31 @@ else()
   set(ONNX_MLIR_ENABLE_OPENMP_DEFAULT ON)
 endif()
 option(ONNX_MLIR_ENABLE_OPENMP
-  "Build the OpenMP runtime (libompruntime) from llvm-project's libomp"
+  "Build the OpenMP runtime from llvm-project's libomp"
   ${ONNX_MLIR_ENABLE_OPENMP_DEFAULT})
 set(OMP_SUPPORTED ${ONNX_MLIR_ENABLE_OPENMP})
 
+# Base name of the shared runtime: its file name and soname (Linux) or
+# install name (macOS) are this name plus .so (.dylib). It is libomp's own
+# name, so that models and other libraries in a process share one copy: the
+# runtimes reuse a libomp of this name that is already loaded (another
+# library's), and a library loaded later that depends on it binds to ours.
+# Two different libomp copies in a process abort with "OMP: Error #15",
+# whatever their names. Change it only for a system whose libomp has another
+# name. lit gets it as %omp_runtime_name, and the C and C++ code as
+# OM_OMP_RUNTIME_BASE_NAME (see src/Runtime/OMOMPRuntimeLoader.h), through
+# OMP_RUNTIME_NAME_DEFINITION, which each target that compiles
+# OMOMPRuntimeLoader.c or uses the name adds (only those targets, so that a
+# new name rebuilds only them):
+#   target_compile_definitions(<target> PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
+set(ONNX_MLIR_OMP_RUNTIME_NAME "libomp" CACHE STRING
+  "Base name of the shared OpenMP runtime (default: libomp)")
+set(OMP_RUNTIME_NAME_DEFINITION
+  OM_OMP_RUNTIME_BASE_NAME="${ONNX_MLIR_OMP_RUNTIME_NAME}")
+
 # File name of the shared runtime, and the libomp build dir that produces it
 # (see add_libomp_build in src/Runtime/omp/CMakeLists.txt).
-set(OMP_SHARED_NAME libompruntime${CMAKE_SHARED_LIBRARY_SUFFIX})
+set(OMP_SHARED_NAME ${ONNX_MLIR_OMP_RUNTIME_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX})
 set(OMP_SHARED_BUILD_SRC_DIR
   ${ONNX_MLIR_BIN_ROOT}/src/Runtime/omp/libomp-shared/openmp/runtime/src)
 

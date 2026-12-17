@@ -43,8 +43,9 @@ static uint32_t zdnnx_min_num_threads_per_zaiu = 0;
 // each thread of a region on its own chip, up to the number of chips. When it
 // starts, libomp takes the CPU mask of the initial thread as the machine. In a
 // process with several OpenMP runtimes, such as the libgomp that PyTorch loads
-// or the libomp linked into each model, the first runtime to start binds that
-// thread to one chip, and the later ones confine all their threads to it.
+// next to the models' libomp (or the libomp embedded in each model compiled
+// with --omp-runtime=static), the first runtime to start binds that thread to
+// one chip, and the later ones confine all their threads to it.
 // KMP_AFFINITY=granularity=socket,scatter,reset, which only libomp reads, keeps
 // that mask, including one set by taskset, and restores the initial thread's
 // mask after each outermost region, so that the next runtime sees it too, at
@@ -55,9 +56,14 @@ static uint32_t zdnnx_min_num_threads_per_zaiu = 0;
 // When there are several zAIU threads and none of OMP_PLACES, OMP_PROC_BIND,
 // GOMP_CPU_AFFINITY and KMP_AFFINITY is set, set
 // KMP_AFFINITY=granularity=socket,scatter,reset as the default of the libomp
-// linked into this model, which no other model or library uses. libomp sets up
-// its places at its first parallel region or query of places, so this must be
-// called before, from zdnnx_init. Warn once if the places of the threads all
+// this model uses. That libomp is shared with the other models of the process
+// (--omp-runtime=shared, the default), and possibly with other libraries: it
+// may be one that another library loaded first, and libraries loaded later
+// may use ours. So the default applies to all their OpenMP code too. libomp
+// sets up its places at its first parallel region or query of places, so
+// this must be called before, from zdnnx_init; if another user of that libomp
+// already started it, the default has no effect, and the placement is the
+// one that user's settings gave. Warn once if the places of the threads all
 // have the same CPUs: there is at most one place with libgomp without
 // OMP_PLACES, with OMP_PROC_BIND=false, or with OMP_PLACES=sockets when another
 // runtime has bound the initial thread to a chip, and KMP_AFFINITY scatter

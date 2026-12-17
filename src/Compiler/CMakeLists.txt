@@ -255,7 +255,11 @@ if (ONNX_MLIR_ENABLE_JNI)
   add_dependencies(OMCompilerUtils jniruntime)
 endif()
 
-# The OpenMP runtime that models compiled with --parallel link.
+# The OpenMP runtime that models compiled with --parallel link, and its name
+# (see src/Runtime/omp/OMOpenMP.cmake), which CompilerUtils.cpp uses even
+# without OpenMP (to look for it).
+target_compile_definitions(OMCompilerUtils
+  PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
 if(OMP_SUPPORTED)
   add_dependencies(OMCompilerUtils ompruntime)
   if (TARGET ompruntimeloader)

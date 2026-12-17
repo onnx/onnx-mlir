@@ -8,51 +8,38 @@
 //
 // =============================================================================
 //
-// Loads the shared OpenMP runtime, libompruntime.so (.dylib on macOS), before
-// a model is loaded. See also OMOMPRuntimeLoader.h.
+// Loads the shared OpenMP runtime, libomp.so (.dylib on macOS;
+// OM_OMP_RUNTIME_NAME), before a model is loaded, so that all models in a
+// process bind to one copy. Details: docs/OpenMPRuntime.md.
 //
-// Why. A model compiled with --parallel calls the OpenMP runtime (__kmpc_*).
-// With --omp-runtime=static, each model embeds its own copy, so N models in a
-// process run N OpenMP runtimes: N thread pools, N place lists, and runtimes
-// that disturb each other's thread placement (the first one to bind the
-// caller thread misleads the others). libomp also aborts when it finds a
-// second copy initialized ("OMP: Error #15") unless KMP_DUPLICATE_LIB_OK is
-// set. With --omp-runtime=shared (the default on Linux and macOS), the model
-// instead depends on libompruntime.so, and all models bind to one copy.
+// Why one copy. N copies mean N thread pools that disturb each other's thread
+// placement, and libomp aborts on a second copy ("OMP: Error #15") unless
+// KMP_DUPLICATE_LIB_OK is set. That check is per process and ignores file
+// names.
 //
-// Which copy. The model only names its dependency (soname libompruntime.so on
-// Linux, install name @rpath/libompruntime.dylib on macOS); it carries no
-// path to it. If nothing loaded it before, the system loader would search
-// LD_LIBRARY_PATH and the system directories, and fail. So the runtimes
-// (ExecutionSession for PyRuntime, om_pyrt and C++ users; RunONNXLib; and
-// OMModel.java through jniompruntime.c) call this loader before each model:
-//   1. If a copy is already loaded in the process, keep it. Another runtime,
-//      or another model jar in the same JVM, may have loaded one from its own
-//      directory; loading ours too would mean two copies again.
-//   2. Otherwise load the copy shipped with the runtime, by full path: next to
-//      PyRuntimeC (om_pyrt/libs/, or the build or install lib/), or in the
-//      directory where OMModel.java extracted the model jar.
-// The model's dlopen then binds its dependency to that loaded copy: a loaded
-// library satisfies a dependency on its soname (Linux) or install name
-// (macOS) whatever directory it came from. Every later model binds to the
-// same copy. The name libompruntime keeps it apart from a system or PyTorch
-// libomp.so, so a model never uses an OpenMP runtime we did not build.
+// How. The model names only its dependency (soname libomp.so, or install name
+// @rpath/libomp.dylib), with no path. The runtimes (ExecutionSession,
+// RunONNXLib, OMModel.java via jniompruntime.c) call this loader before each
+// model:
+//   1. If a library of that name is already loaded (by another model, jar or
+//      library), keep it.
+//   2. Otherwise load ours by full path, from the runtime's directory or the
+//      directory where OMModel.java extracted the jar.
+// The model's dependency then binds to that copy, matched by name whatever
+// its directory; so does any library loaded later that depends on libomp.so.
+// Not found by name, and so still aborting with Error #15: a libomp of
+// another name (Debian's libomp.so.5, a wheel's libomp-<hash>.so) or, on
+// macOS, one with an absolute install name (PyTorch's). libgomp is another
+// runtime: it coexists with ours, with its own thread pool.
 //
-// Platforms. Linux and macOS only. On other systems models embed the static
-// runtime, and these functions do nothing. z/OS (POMP, later) needs a
-// different step 2: a DLL loaded by path is not reused for a later import by
-// name, so the z/OS version would put the directory first in LIBPATH, load
-// the library by bare name, and restore LIBPATH.
+// Platforms. Linux and macOS; elsewhere these functions do nothing and models
+// embed the static runtime. z/OS would need another step 2: a DLL loaded by
+// path is not reused for a later import by name, so set LIBPATH, load by
+// name, restore LIBPATH.
 //
-// Thread safety. Calls are serialized by a mutex; once a copy is loaded,
-// later calls return at once. The handle is never closed, and the library is
-// loaded with RTLD_NODELETE: unloading an OpenMP runtime whose worker threads
-// may still exist is unsafe, and keeping it avoids reinitializing it for each
-// model.
-//
-// This file is plain C with no dependency beyond libc, libdl and pthreads, so
-// that it can be built into the small JNI loader library
-// (libompruntimeloader) as well as into ExecutionSession.
+// The library is never unloaded (RTLD_NODELETE; unloading a runtime whose
+// workers may still run is unsafe). Calls are serialized by a mutex. Plain C
+// (libc, libdl, pthreads), so it also builds into libompruntimeloader.
 //
 //===----------------------------------------------------------------------===//
 
@@ -78,34 +65,24 @@
 #include <mach-o/dyld.h>
 #endif
 
-// Serializes the loads, so that two threads creating sessions at the same
-// time cannot load two copies.
+// So that two threads creating sessions at once cannot load two copies.
 static pthread_mutex_t loadMutex = PTHREAD_MUTEX_INITIALIZER;
 
-// Handle of the loaded copy, once found or loaded. Never closed (see above).
-// Each binary that contains this file has its own; findLoaded() is what
-// makes them agree on one copy.
+// The loaded copy; never closed. Each binary built with this file has its
+// own; findLoaded() makes them agree on one copy.
 static void *loadedHandle = NULL;
 
-// Step 1: is a copy already loaded in the process? RTLD_NOLOAD loads
-// nothing; it only returns a handle if the library is already there. A bare
-// name (no '/') matches a loaded library by its soname (Linux) or install
-// name (macOS), whatever directory it was loaded from. Returns NULL if no
-// copy is loaded.
+// Step 1: a loaded library of that name, or NULL. RTLD_NOLOAD loads nothing;
+// a bare name matches by soname (Linux) or install name (macOS).
 static void *findLoaded(void) {
   return dlopen(OM_OMP_RUNTIME_NAME, RTLD_LAZY | RTLD_NOLOAD);
 }
 
-// Step 2: load dir/libompruntime by full path. Returns NULL if dir is NULL or
-// empty, if the path does not fit, or if the library is not there (dlopen
-// fails; that is not an error for the caller, see load).
-//   RTLD_LOCAL: our runtime's symbols do not go into the process-wide scope,
-//     so other code in the process (e.g. a PyTorch extension that wants its
-//     own OpenMP runtime) does not bind to them. The models still find it,
-//     because their dependency is matched by name, not looked up globally.
-//   RTLD_NODELETE: keep it loaded even if every handle is closed.
-//   RTLD_LAZY: has no effect on libompruntime, which resolves only libc
-//     symbols; dlopen requires RTLD_LAZY or RTLD_NOW.
+// Step 2: load dir/libomp.so by path, or NULL (no dir, path too long, or not
+// there). RTLD_LOCAL: libomp also exports GOMP_* and omp_*, which globally
+// would take over the calls of code built for libgomp (PyTorch on Linux);
+// dependencies still bind to it by name. RTLD_LAZY is required, and has no
+// effect here.
 static void *loadFrom(const char *dir) {
   char path[PATH_MAX];
   if (!dir || !*dir)
@@ -116,11 +93,9 @@ static void *loadFrom(const char *dir) {
   return dlopen(path, RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 }
 
-// Steps 1 and 2, trying up to two candidate directories in order (either may
-// be NULL or empty). Returns 0 if a copy is loaded after the call, 1 if none
-// was found. 1 is not an error: a model without --parallel, or linked with
-// --omp-runtime=static, does not need the shared runtime, and for a model
-// that does, its own dlopen fails with a message naming libompruntime.
+// Steps 1 and 2, with up to two directories (either may be NULL). Returns 0
+// if a copy is loaded, else 1, which is not an error: a model that needs the
+// runtime then fails in its own dlopen, with a message naming libomp.so.
 static int load(const char *dir1, const char *dir2) {
   pthread_mutex_lock(&loadMutex);
   if (!loadedHandle)
@@ -134,12 +109,10 @@ static int load(const char *dir1, const char *dir2) {
   return rc;
 }
 
-// Used by OMModel.java (via jniompruntime.c), with the directory where it
-// extracted the libraries of the model jar.
+// For OMModel.java (via jniompruntime.c): dir is where it extracted the jar.
 int omLoadOMPRuntime(const char *dir) { return load(dir, NULL); }
 
-// Absolute path of the running executable in path (PATH_MAX bytes). Returns
-// 0 if it cannot be found.
+// Absolute path of the running executable into path (PATH_MAX); 0 if unknown.
 static int executablePath(char *path) {
 #if defined(__APPLE__)
   char exe[PATH_MAX];
@@ -154,17 +127,11 @@ static int executablePath(char *path) {
 #endif
 }
 
-// Used by ExecutionSession and RunONNXLib. dladdr on one of this file's own
-// functions gives the file of the binary this loader is built into:
-// PyRuntimeC*.so for PyRuntime and om_pyrt (the library is installed next to
-// it), or the executable or shared library a C++ user linked ExecutionSession
-// into. Candidate directories: that file's directory, then its ../lib, for an
-// executable in bin/ (e.g. build/Debug/bin/run-onnx-lib with the library in
-// build/Debug/lib). The file is made absolute with realpath (it may be
-// relative, or a symlink into bin/). For the main executable, dli_fname is
-// the name it was started with (argv[0]): a bare name when found through
-// PATH, or a relative path that no longer resolves once the process changed
-// directory; then the executable's own path is used.
+// For ExecutionSession and RunONNXLib: looks in the directory of the binary
+// this file is built into (e.g. PyRuntimeC*.so), found with dladdr on our own
+// code, then in its ../lib (for an executable in bin/). realpath makes it
+// absolute. For the main executable, dli_fname is argv[0], which may be a bare
+// name or a stale relative path, so its own path is used instead.
 int omLoadOMPRuntimeNextTo(void) {
   // Once a copy is loaded, skip the path work below.
   pthread_mutex_lock(&loadMutex);

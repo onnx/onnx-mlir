@@ -67,8 +67,8 @@ NNPAAccelerator::NNPAAccelerator() : Accelerator(Accelerator::Kind::NNPA) {
 #ifdef ZDNNX_WITH_OMP
   std::vector<std::string> existingLibs =
       getCompilerConfig(CCM_SHARED_LIB_DEPS);
-  if (!llvm::is_contained(existingLibs, "ompruntime"))
-    libs.push_back("ompruntime");
+  if (!llvm::is_contained(existingLibs, OM_OMP_RUNTIME_LIB_TOKEN))
+    libs.push_back(OM_OMP_RUNTIME_LIB_TOKEN);
 #endif
   addCompilerConfig(CCM_SHARED_LIB_DEPS, libs, true);
 };

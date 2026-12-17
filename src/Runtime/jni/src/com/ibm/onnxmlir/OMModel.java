@@ -124,7 +124,7 @@ public class OMModel {
             // Open jar file to extract all .so libs inside. The .so is loaded
             // by OS so it must be extracted to the file system. Extract all
             // of them before loading any: the model may depend on another one
-            // (libompruntime).
+            // (the shared OpenMP runtime).
             JarFile jf = new JarFile(jar.toFile());
 	    List<Path> libs = new ArrayList<Path>();
 	    Path loader = null;
@@ -149,7 +149,7 @@ public class OMModel {
 			String name = lib.getFileName().toString();
 			if (name.startsWith("libompruntimeloader."))
 			    loader = lib;
-			else if (!name.startsWith("libompruntime."))
+			else
 			    libs.add(lib);
 		    } catch (IOException e2) {
 			logger.severe(e2.getMessage());
@@ -157,14 +157,17 @@ public class OMModel {
 		} // if
             } // for
 
-	    // A model linked with the shared OpenMP runtime needs libompruntime,
-	    // which the jar carries with a small loader library. The loader keeps
+	    // A model linked with the shared OpenMP runtime needs it (libomp.so),
+	    // and the jar carries it with a small loader library. The loader keeps
 	    // a copy already in the process (loaded for another model, maybe from
-	    // another jar), or else loads the one extracted here. Then the model
-	    // binds to that copy: one OpenMP runtime for all models (see
-	    // jniompruntime.c for why this needs a native loader).
+	    // another jar, or by another library), or else loads the one extracted
+	    // here. Then the model binds to that copy: one OpenMP runtime for all
+	    // models (see jniompruntime.c for why this needs a native loader).
+	    // The runtime is not loaded below: by path, it would be a second copy.
 	    if (loader != null) {
 		System.load(loader.toString());
+		String runtime = omp_runtime_name();
+		libs.removeIf(lib -> lib.getFileName().toString().equals(runtime));
 		int rc = load_omp_runtime(tmpDir.toString());
 		logger.finer("load_omp_runtime(" + tmpDir + ") returned " + rc);
 	    }
@@ -193,6 +196,7 @@ public class OMModel {
     }
 
     // In libompruntimeloader (jniompruntime.c), not in the model.
+    private static native String omp_runtime_name();
     private static native int load_omp_runtime(String dir);
     private static native OMTensorList main_graph_jni(OMTensorList list);
     private static native String[] query_entry_points();

@@ -71,17 +71,21 @@ DRIVER_NAME=$ONNX_MLIR/utils/RunONNXLib.cpp
 DEBUG_SRCS="$ONNX_MLIR/src/Runtime/OMTensorHelper.cpp \
             $ONNX_MLIR/src/Runtime/OMTensorListHelper.cpp"
 
-# Models compiled with --parallel link the shared OpenMP runtime
-# (libompruntime.so, .dylib on macOS) by default. The dynamic driver loads it
-# before the model (OMOMPRuntimeLoader). The static driver links it directly,
-# so that the binary's rpath finds it (on Linux, the binary's RUNPATH does not
-# apply to the model's own dependencies).
+# Models compiled with --parallel link the shared OpenMP runtime (libomp.so,
+# .dylib on macOS) by default. The dynamic driver loads it before the model
+# (OMOMPRuntimeLoader). The static driver links it directly, by full path, so
+# that the binary's rpath finds it (on Linux, the binary's RUNPATH does not
+# apply to the model's own dependencies). Its base name is the build's
+# ONNX_MLIR_OMP_RUNTIME_NAME (libomp unless onnx-mlir was configured with
+# another one); set it in the environment to match such a build.
+OMP_RT_NAME=${ONNX_MLIR_OMP_RUNTIME_NAME:-libomp}
+OMP_RT_DEFS="-D OM_OMP_RUNTIME_BASE_NAME=\"$OMP_RT_NAME\""
 OMP_RT_SRCS="$ONNX_MLIR/src/Runtime/OMOMPRuntimeLoader.c"
 OMP_RT_LINK=""
-if [ -e $ONNX_MLIR_LIB/libompruntime.so ] ; then
-  OMP_RT_LINK="-Wl,--no-as-needed -lompruntime -Wl,--as-needed"
-elif [ -e $ONNX_MLIR_LIB/libompruntime.dylib ] ; then
-  OMP_RT_LINK="-lompruntime"
+if [ -e $ONNX_MLIR_LIB/$OMP_RT_NAME.so ] ; then
+  OMP_RT_LINK="-Wl,--no-as-needed $ONNX_MLIR_LIB/$OMP_RT_NAME.so -Wl,--as-needed"
+elif [ -e $ONNX_MLIR_LIB/$OMP_RT_NAME.dylib ] ; then
+  OMP_RT_LINK="$ONNX_MLIR_LIB/$OMP_RT_NAME.dylib"
 fi
 
 # Include paths:
@@ -94,6 +98,7 @@ if [ "$STATIC_FLAG" -eq 0 ] ; then
   # symbols (omTensorCreateWithOwnership, omTensorListCreate, etc.) that
   # OMDebugRuntime calls.
   g++ -g $DRIVER_NAME $DEBUG_SRCS -x c++ $OMP_RT_SRCS -o $RUN_BIN -std=c++17 \
+    $OMP_RT_DEFS \
     -D LOAD_MODEL_STATICALLY=0 \
     $INCLUDES \
     -L $ONNX_MLIR_LIB -Wl,-rpath,$ONNX_MLIR_LIB \

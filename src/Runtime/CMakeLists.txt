@@ -112,6 +112,9 @@ set_target_properties(OMExecutionSession
   POSITION_INDEPENDENT_CODE TRUE
   )
 
+# The shared OpenMP runtime's name (see src/Runtime/omp/OMOpenMP.cmake).
+target_compile_definitions(OMExecutionSession PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
+
 # For linux, the dynamic library (dl) is used directly, while for Windows,
 # LLVMSupport is used for locks when dynamic library is loaded. 
 if(WIN32)
