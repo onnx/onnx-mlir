@@ -5,8 +5,6 @@ add_onnx_mlir_library(OMMlirDialects
   IndexExprDetail.cpp
   IndexExprBuilder.cpp
   DialectBuilder.cpp
-  VectorMachineSupport.cpp
-  ParallelMachineSupport.cpp
 
   DEPENDS
   OMKrnlIncGen
@@ -14,6 +12,7 @@ add_onnx_mlir_library(OMMlirDialects
 
   LINK_LIBS PUBLIC
   OMCompilerOptions
+  OMMachineModel
   MLIRMathDialect
   MLIRAffineDialect
   MLIRSCFDialect

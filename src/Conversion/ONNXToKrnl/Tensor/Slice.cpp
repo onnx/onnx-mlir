@@ -62,10 +62,14 @@ struct ONNXSliceOpLowering : public OpConversionPattern<ONNXSliceOp> {
     DimsExpr ubs = shapeHelper.getOutputDims();
 
     // Enable parallelism if required.
-    // bodyCost 1: one innermost iteration is a strided load and a store.
+    // bodyCost: one innermost iteration is a strided scalar load and a store,
+    // not vectorized, with ~2 scalar ops of address arithmetic (z17: ~0.34 ns
+    // per element measured).
     KrnlParallelPlan plan(loopDef, enableCollapse, /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/2, /*collapseLastExclusiveDim=*/2,
-        {.minTripCountForParallel = 4, .bodyCost = 1});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addScalar(
+                {{GenericOps::ScalarOnlyGop, 2}, {GenericOps::MemGop, 2}})});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "slice", lbs, ubs);
 

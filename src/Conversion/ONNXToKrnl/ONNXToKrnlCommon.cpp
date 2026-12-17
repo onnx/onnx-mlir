@@ -24,6 +24,7 @@
 #include "src/Dialect/Mlir/DialectBuilder.hpp"
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Dialect/ONNX/OnnxElementsAttrBuilder.hpp"
+#include "src/MachineModel/MachineModel.hpp"
 
 #define DEBUG_TYPE "lowering-to-krnl"
 
@@ -723,7 +724,7 @@ int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
       memRefType, staticSimdSize, -collapsedInnermostLoops);
 
   Type elementType = memRefType.getElementType();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = MachineModel::simd().getArchVL(elementType);
   LLVM_DEBUG(llvm::dbgs() << "  simd archVL is " << archVL << "\n");
 
   // Element type does nt support SIMD.
@@ -738,9 +739,8 @@ int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
   }
   // Gather operation statics
   int64_t vectorizedOpNum, scalarOpNum, estimatedMaxVectorRegisterPressure;
-  double avgVL =
-      VectorMachineSupport::getAvgArchVectorLength(genOps, elementType,
-          vectorizedOpNum, scalarOpNum, estimatedMaxVectorRegisterPressure);
+  double avgVL = MachineModel::simd().getAvgArchVL(genOps, elementType,
+      vectorizedOpNum, scalarOpNum, estimatedMaxVectorRegisterPressure);
   if (avgVL < 1.5) {
     LLVM_DEBUG(llvm::dbgs() << "  simd disabled: too few SIMD operations with "
                             << avgVL << " avg VL\n");
@@ -752,16 +752,8 @@ int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
                           << estimatedMaxVectorRegisterPressure << "\n");
 
   // Define a target max unroll as a function of register pressure.
-  int64_t unrollVL = 1;
-  int64_t vrNum = VectorMachineSupport::getArchVectorRegisterNum();
-  if (estimatedMaxVectorRegisterPressure >= vrNum)
-    unrollVL = 1;
-  else if (estimatedMaxVectorRegisterPressure * 2 >= vrNum)
-    unrollVL = 2;
-  else if (estimatedMaxVectorRegisterPressure * 4 >= vrNum)
-    unrollVL = 4;
-  else
-    unrollVL = 8;
+  int64_t unrollVL =
+      MachineModel::simd().getMaxUnrollVL(estimatedMaxVectorRegisterPressure);
   int64_t totVL = archVL * unrollVL;
   // Refine unrolling factor so that it is suitable for short loops.
   if (isStatic && (staticSimdSize < unrollVL * archVL)) {
@@ -814,7 +806,7 @@ int64_t capVLForMaxSimdUnroll(
   if (totVL == 1)
     return 1; // Simd already disabled, nothing to cap.
   Type elementType = memRefType.getElementType();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = MachineModel::simd().getArchVL(elementType);
   int64_t unrollVL = totVL / archVL;
   assert(archVL * unrollVL == totVL && "expected archVL to divide totVL");
   if (unrollVL > maxUnrollVL) {
@@ -831,7 +823,7 @@ int64_t boostVLForMinSimdUnroll(
     return 1; // Simd already disabled, nothing to cap.
   Type convertedElementType = convertedMemRefType.getElementType();
   int64_t convertedArchVL =
-      VectorMachineSupport::getArchVectorLength(convertedElementType);
+      MachineModel::simd().getArchVL(convertedElementType);
   if (convertedArchVL > totVL) {
     LLVM_DEBUG(llvm::dbgs()
                << "  simd enable: boost totVL to " << convertedArchVL
@@ -850,8 +842,7 @@ int64_t capVLForSimdOnly(
     LLVM_DEBUG(llvm::dbgs() << "  simd disable: dyn trip count, no simdOnly\n");
     return 1;
   }
-  int64_t archVL =
-      VectorMachineSupport::getArchVectorLength(memRefType.getElementType());
+  int64_t archVL = MachineModel::simd().getArchVL(memRefType.getElementType());
   int64_t unrollVL = totVL / archVL;
   assert(archVL * unrollVL == totVL && "expected archVL to divide totVL");
   for (int64_t u = unrollVL; u > 0; --u) {
@@ -876,7 +867,7 @@ int64_t computeSuitableSimdUnrollFactor(MemRefType memRefType,
   assert(maxUnrollVL > 0 && "expected positive max simd unroll");
   simdLoopStaticTripCount = 0; // Initially assume no SIMD.
   Type elementType = memRefType.getElementType();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = MachineModel::simd().getArchVL(elementType);
   LLVM_DEBUG(llvm::dbgs() << "  simd archVL is " << archVL << "\n");
   if (archVL <= 1) {
     LLVM_DEBUG(llvm::dbgs() << "  simd disabled: no simd\n");
@@ -1093,12 +1084,6 @@ bool canWriteInPlace(ConversionPatternRewriter &rewriter, Operation *op,
 // Copy of a whole buffer, possibly in parallel.
 //===----------------------------------------------------------------------===//
 
-// A parallel copy is split into chunks of this many bytes, one memcpy each.
-static constexpr int64_t memcpyChunkBytes = 1 << 20;
-// Smallest copy, in bytes, worth a parallel region. Measured on an 18-thread
-// CPU: a parallel copy was slower at 1 MB and faster at 17 MB.
-static constexpr int64_t minParallelMemcpyBytes = 8 << 20;
-
 void emitMemcpy(PatternRewriter &rewriter, Location loc, Operation *op,
     Value dest, Value src, DimsExprRef srcDims, bool enableParallel,
     const std::string &msg) {
@@ -1117,15 +1102,22 @@ void emitMemcpy(PatternRewriter &rewriter, Location loc, Operation *op,
     numElems = numElems * dim;
   int64_t eltBytes =
       getMemRefEltSizeInBytes(mlir::cast<MemRefType>(src.getType()));
-  int64_t chunkElems = std::max<int64_t>(1, memcpyChunkBytes / eltBytes);
+  // A parallel copy is split into chunks, one memcpy each; the gate and the
+  // chunk size are per target (ParallelModel).
+  const ParallelModel &tune = MachineModel::parallel();
+  int64_t chunkElems = std::max<int64_t>(1, tune.memcpyChunkBytes / eltBytes);
   IndexExpr numChunks = numElems.ceilDiv(chunkElems);
   auto emitParallelCopy = [&](const KrnlBuilder &createKrnl) {
     ValueRange loopDef = createKrnl.defineLoops(1);
     DimsExpr lbs = {LitIE(0)}, ubs = {numChunks};
-    // bodyCost: one iteration copies a chunk of chunkElems elements.
+    // bodyCost: one iteration is a memcpy of a chunk, read and written.
     auto plan = KrnlParallelPlan::noCollapse(loopDef,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/1,
-        {.minTripCountForParallel = 2, .bodyCost = chunkElems});
+        {.minTripCount = 2,
+            .bodyCost = WorkMix()
+                            .addScalar({{GenericOps::CallGop, 1}})
+                            .addSimd({{GenericOps::MemGop, 2}}, src.getType(),
+                                chunkElems)});
     plan.tryCreateParallel(createKrnl, op, msg, lbs, ubs);
     createKrnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
         [&](const KrnlBuilder &createKrnl, ValueRange loopInd) {
@@ -1140,7 +1132,7 @@ void emitMemcpy(PatternRewriter &rewriter, Location loc, Operation *op,
         });
   };
 
-  int64_t minParallelElems = minParallelMemcpyBytes / eltBytes;
+  int64_t minParallelElems = tune.memcpyMinParallelBytes / eltBytes;
   if (numElems.isLiteral()) {
     if (numElems.getLiteral() >= minParallelElems)
       emitParallelCopy(create.krnl);

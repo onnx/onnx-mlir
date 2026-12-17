@@ -42,3 +42,14 @@ func.func @test_scatternd_dynamic(%arg0 : tensor<1x?x32x128xf32>, %arg1 : tensor
 // CHECK:           return [[VAR_0_]] : tensor<1x?x32x128xf32>
 // CHECK:         }
 }
+
+// -----
+
+// The lowering only overwrites, so a reduction is not lowered.
+func.func @test_scatternd_reduction_add(%arg0 : tensor<8xf32>, %arg1 : tensor<4x1xi64>, %arg2 : tensor<4xf32>) -> tensor<8xf32> {
+  %0 = "onnx.ScatterND"(%arg0, %arg1, %arg2) {reduction = "add"} : (tensor<8xf32>, tensor<4x1xi64>, tensor<4xf32>) -> tensor<8xf32>
+  return %0 : tensor<8xf32>
+// CHECK-LABEL:  func.func @test_scatternd_reduction_add
+// CHECK-NOT:       stablehlo.scatter
+// CHECK:           "onnx.ScatterND"
+}

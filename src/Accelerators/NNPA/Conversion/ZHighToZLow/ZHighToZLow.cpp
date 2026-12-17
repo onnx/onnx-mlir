@@ -2280,10 +2280,20 @@ struct ZHighToZLowDataConversionLowering
     DimsExpr lbs = {LitIE(0)};
     bool useParallel = false;
     if (enableParallel) {
-      auto plan = KrnlParallelPlan::noLoopRefs(
-          /*first*/ 0, /*last excl*/ 1, /*cost*/ {1024});
+      // The bound is in sticks of 64 values; one stick is a conversion of 64
+      // values from dlf16 to f32, a load and a store per vector. With the
+      // fork-cost test always on, a static size needs ceil(sticks / T) x
+      // bodyCost >= forkCost (~17,000 values on z17, near the measured
+      // break-even of the unstick). That test, not the 16-stick floor, decides
+      // for a static size; a dynamic one stays parallel.
+      auto plan = KrnlParallelPlan::noLoopRefs(/*first*/ 0, /*last excl*/ 1,
+          {.minTripCount = 16,
+              .bodyCost = WorkMix().addSimd(
+                  {{GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}},
+                  rewriter.getF32Type(), /*len=*/64)});
       if (plan.findParallelDim(op, "dlf16-f32 conversion fully parallelized",
-              lbs, flattenedOutputDims) != NO_PAR_FOUND)
+              lbs, flattenedOutputDims,
+              /*innermostStep=*/64) != NO_PAR_FOUND)
         useParallel = true;
     }
     onnxToKrnlSimdReport(op, /*successful*/ true, archVL,
@@ -2332,231 +2342,6 @@ struct ZHighToZLowDataConversionLowering
   }
 };
 
-//===----------------------------------------------------------------------===//
-// ExtendedLayoutTransform
-//===----------------------------------------------------------------------===//
-struct ZHighToZLowExtendedLayoutTransformLowering
-    : public OpConversionPattern<ZHighExtendedLayoutTransformOp> {
-  using OpAdaptor = typename ZHighExtendedLayoutTransformOp::Adaptor;
-  bool enableParallel = false;
-  bool enableCollapse = false;
-  bool disableSaturation = false;
-
-  ZHighToZLowExtendedLayoutTransformLowering(TypeConverter &typeConverter,
-      MLIRContext *ctx, bool enableParallel, bool enableCollapse,
-      bool disableSaturation)
-      : OpConversionPattern<ZHighExtendedLayoutTransformOp>(typeConverter, ctx),
-        enableCollapse(enableCollapse), disableSaturation(disableSaturation) {
-    this->enableParallel =
-        enableParallel &&
-        OnnxToKrnlLoweringConfiguration::enableSpecificParallelOps.isEnabled(
-            ZHighExtendedLayoutTransformOp::getOperationName());
-  }
-
-  LogicalResult matchAndRewrite(ZHighExtendedLayoutTransformOp layoutTransform,
-      OpAdaptor adaptor, ConversionPatternRewriter &rewriter) const final {
-    Location loc = layoutTransform.getLoc();
-    MDBuilder create(rewriter, loc);
-
-    Operation *op = layoutTransform.getOperation();
-    ValueRange operands = adaptor.getOperands();
-    Value inputVal = adaptor.getSource();
-    Value outputVal = layoutTransform.getResult();
-    int64_t reshapeSplitAxis = layoutTransform.getReshapeSplitAxis();
-    int64_t factor = layoutTransform.getReshapeSplitFactor();
-    std::optional<ArrayAttr> transposePattern =
-        layoutTransform.getTransposePattern();
-    int64_t reshapeMergeAxis = layoutTransform.getReshapeMergeAxis();
-    int64_t inputRank = getRank(inputVal.getType());
-    int64_t outputRank = getRank(outputVal.getType());
-    // Innermost tile: full (64) or half (32) stick.
-    int64_t innerTile = getExtendedLayoutTransformInnerTile(
-        layoutTransform.getSource().getType());
-    if (innerTile == 0)
-      return rewriter.notifyMatchFailure(op, "unsupported innermost dim");
-
-    // Compute output dims.
-    ZHighExtendedLayoutTransformOpShapeHelper shapeHelper(
-        op, operands, &create.krnlIE);
-    shapeHelper.computeShapeAndAssertOnFailure();
-    DimsExpr outputDims = shapeHelper.getOutputDims();
-    // IndexExprScope allocScope(create.vec, shapeHelper.getScope());
-    // getIndexExprList<SymIE>(shapeHelper.getOutputDims(), outputDims);
-
-    Value allocVal;
-    if (isZTensor(outputVal.getType())) {
-      // Convert output type to MemRef,
-      ZMemRefType zMemRefType = convertZTensorToMemRefType(outputVal.getType());
-      // Allocate output.
-      allocVal = insertAllocForZMemRef(zMemRefType, outputDims, op, rewriter);
-    } else {
-      // Convert the output type to MemRef.
-      Type outputTensorType = outputVal.getType();
-      Type convertedType = this->typeConverter->convertType(outputTensorType);
-      int64_t alignment =
-          KrnlTypeConverter::getDefaultAllocAlignment(outputTensorType);
-      assert(convertedType && mlir::isa<MemRefType>(convertedType) &&
-             "Failed to convert type to MemRefType");
-      // Allocate output.
-      int64_t totVL = 64; // From data alloc's perspective.
-      MemRefType outputMemRefType = mlir::cast<MemRefType>(convertedType);
-      allocVal = create.mem.alignedAllocWithSimdPadding(
-          outputMemRefType, outputDims, totVL, alignment);
-    }
-
-    // We iterate over the splitted shape, so input+1 if we have a split axis.
-    // This is simpler because if we keep it combined and parallelization cut
-    // the split axis in chunks that are not friendly, then we may have issues
-    // (or have to generate much more conservative code). So the loop ubs
-    // reflect the input dimensions.
-    int64_t loopRank = (reshapeSplitAxis != -1) ? inputRank + 1 : inputRank;
-    ValueRange loopDef = create.krnl.defineLoops(loopRank);
-    DimsExpr inputDims = shapeHelper.sourceDims;
-    DimsExpr lbs(loopRank, LitIE(0));
-    DimsExpr ubs;
-    for (int64_t din = 0; din < inputRank; ++din) {
-      if (din == reshapeSplitAxis) {
-        int64_t factor = layoutTransform.getReshapeSplitFactor();
-        ubs.emplace_back(inputDims[din].ceilDiv(factor));
-        ubs.emplace_back(LitIE(factor));
-      } else {
-        ubs.emplace_back(inputDims[din]);
-      }
-    }
-    assert((int64_t)ubs.size() == loopRank && "missing ubs values");
-    // Inner dim is tiled by innerTile; guaranteed to be full tile.
-    ubs[loopRank - 1] = ubs[loopRank - 1].ceilDiv(innerTile);
-
-    // Handle parallelism here. Each (split) source position maps to exactly one
-    // output position through the split, the transpose permutation and the
-    // merge, so distinct iterations write disjoint innerTile-wide slices and
-    // any run of outer levels may be collapsed. The per-iteration stick
-    // pointers (beforeStickLoop) and offsets are computed inside the body, so
-    // each thread has its own.
-    //
-    // The tiled innermost level stays out of both windows: it is the SIMD
-    // span (sticks of innerTile elements) and is kept sequential.
-    //
-    // Both windows stop at the top two levels. A group reaching deeper fuses
-    // a dynamic level (e.g. seq) with the levels below it, and recovering the
-    // indices then costs several divides by that dynamic extent per iteration,
-    // against a body of a single stick. Capped at two, the group is at most
-    // batch x seq (one dynamic divide), and the remaining levels run as a
-    // sequential loop inside each fused iteration.
-    //
-    // bodyCost: one innermost iteration converts or copies one stick of
-    // innerTile elements.
-    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
-    KrnlParallelPlan plan(loopDef, enableCollapse,
-        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
-        /*collapseLastExclusiveDim=*/parLevels,
-        {.minTripCountForParallel = 4, .bodyCost = innerTile});
-    if (enableParallel) {
-      plan.tryCreateParallel(
-          create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
-    }
-
-    // Prepare support for conversion of dlf16 to 64, if needed.
-    UnifiedStickSupportList conversionSupportUSS;
-    if (layoutTransform.getDlf16ToF32()) {
-      assert(UnifiedStickSupport::stickLen == 64 &&
-             "used 64 in ExtendedLayoutTransform");
-      UnifiedStickSupport inputUSS(create.krnl, layoutTransform.getSource(),
-          inputVal, /*read*/ true, false, disableSaturation);
-      UnifiedStickSupport outputUSS(create.krnl, outputVal, allocVal,
-          /*write*/ false, true, disableSaturation);
-      conversionSupportUSS.list = {inputUSS, outputUSS};
-    }
-    create.krnl.iterateIE(loopDef, plan.optimizedLoopDef(), lbs, ubs,
-        [&](const KrnlBuilder &ck, ValueRange indices) {
-          // Process innerTile values here at a time.
-          MDBuilder create(ck);
-          IndexExprScope outerScope(ck);
-          // Loop indices: iterate over the iteration space with split dim.
-          DimsExpr loopIndices = DimListIE(indices);
-          loopIndices[loopRank - 1] = loopIndices[loopRank - 1] * innerTile;
-
-          // Since we iterate over the split iterations; create input indices
-          // merging the split dims.
-          DimsExpr inputAF;
-          for (int64_t d = 0; d < loopRank; ++d) {
-            if (d == reshapeSplitAxis) {
-              IndexExpr i = loopIndices[d] * factor;
-              inputAF.emplace_back(i + loopIndices[d + 1]);
-              ++d; // Skip next d.
-            } else {
-              inputAF.emplace_back(loopIndices[d]);
-            }
-          }
-          assert((int64_t)inputAF.size() == inputRank && "input issue");
-
-          // Now compute the output indices. LoopIndices are already split.
-          DimsExpr outputAF = loopIndices;
-          // First, perform transpose, if any.
-          if (transposePattern.has_value()) {
-            DimsExpr tmpAF = outputAF;
-            outputAF.clear();
-            for (int64_t d = 0; d < loopRank; ++d) {
-              int64_t permuteIndex = ArrayAttrIntVal(transposePattern, d);
-              outputAF.emplace_back(tmpAF[permuteIndex]);
-            }
-          }
-          // Then: perform merge, if any.
-          if (reshapeMergeAxis != -1) {
-            DimsExpr tmpAF = outputAF;
-            outputAF.clear();
-            for (int64_t d = 0; d < loopRank; ++d) {
-              if (d == reshapeMergeAxis) {
-                IndexExpr i =
-                    tmpAF[d] * DimIE(shapeHelper.transposeDims[d + 1]);
-                outputAF.emplace_back(i + tmpAF[d + 1]);
-                ++d; // Skip next d.
-              } else {
-                outputAF.emplace_back(tmpAF[d]);
-              }
-            }
-          }
-          assert((int64_t)outputAF.size() == outputRank && "output issue");
-
-          // We have now the input and output access function.
-          if (!layoutTransform.getDlf16ToF32()) {
-            // Simply have a mem copy since we don't have to convert to f32.
-            Value inputOffset =
-                create.krnl.getLinearOffsetIndexIE(inputVal, inputAF);
-            Value outputOffset =
-                create.krnl.getLinearOffsetIndexIE(allocVal, outputAF);
-            Value len = create.math.constant(rewriter.getI64Type(), innerTile);
-            create.krnl.memcpy(
-                allocVal, inputVal, len, outputOffset, inputOffset);
-          } else {
-            conversionSupportUSS.list[0].beforeStickLoop(create.krnl, inputAF);
-            conversionSupportUSS.list[1].beforeStickLoop(create.krnl, outputAF);
-            int64_t U = 4;
-            int64_t totVL = U * UnifiedStickSupport::archVL;
-            assert(innerTile % totVL == 0 && "tile not a multiple of totVL");
-            // Function simply copy the single input to an output.
-            UnifiedStickSupportList::IterateFctOver4xF32 fct =
-                [&](const KrnlBuilder &b,
-                    mlir::SmallVectorImpl<Value> &inputOfF32Vals) {
-                  return inputOfF32Vals[0];
-                };
-            create.krnl.forLoopIE(LitIE(0), LitIE(innerTile), totVL,
-                /*par*/ false, [&](const KrnlBuilder kb, ValueRange loopInd) {
-                  IndexExprScope innerScope(kb, &outerScope);
-                  MDBuilder create(ck);
-                  IndexExpr l = DimIE(loopInd[0]);
-                  for (int64_t u = 0; u < U; ++u)
-                    conversionSupportUSS.loadComputeStore(
-                        create.krnl, fct, l, u);
-                });
-          }
-        });
-    rewriter.replaceOp(layoutTransform, allocVal);
-    return success();
-  }
-};
-
-//===----------------------------------------------------------------------===//
 //===----------------------------------------------------------------------===//
 // ONNXFusedOp lowering — one struct per zhigh.* kind.
 // Each struct inherits FusedOpKindLowering<FusionT> which handles kind
@@ -2619,7 +2404,7 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
     // still tensor-typed, so we must NOT call getShapeAsDims on them (it would
     // emit memref.dim on a tensor, which is invalid).
     // Instead, derive outputDims and transposeDims from inputDims + params,
-    // mirroring ZHighExtendedLayoutTransformOpShapeHelper::computeShape().
+    // applying the split, transpose and merge parameters in order.
 
     // Step 0: source dims from the lowered input memref.
     DimsExpr inputDims;
@@ -2700,22 +2485,48 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
     assert((int64_t)ubs.size() == loopRank && "missing ubs values");
     ubs[loopRank - 1] = ubs[loopRank - 1].ceilDiv(innerTile);
 
-    // Same nest, collapse argument and windows as the unfused
-    // ZHighToZLowExtendedLayoutTransformLowering above.
-    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
-    KrnlParallelPlan plan(loopDef, enableCollapse,
-        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
-        /*collapseLastExclusiveDim=*/parLevels,
-        {.minTripCountForParallel = 4, .bodyCost = innerTile});
-    if (enableParallel) {
-      plan.tryCreateParallel(
-          create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
-    }
-
     // A neutral (1.f) scalar means the source chain had no trailing Mul
     // (only possible with dlf16ToF32); skip the multiply entirely rather than
     // emitting a multiply-by-one.
     bool hasMulScalar = dlf16ToF32 && fusion.mulScalar != 1.0f;
+
+    // Handle parallelism here. Each (split) source position maps to exactly one
+    // output position through the split, the transpose permutation and the
+    // merge, so distinct iterations write disjoint innerTile-wide slices and
+    // any run of outer levels may be collapsed. The per-iteration stick
+    // pointers (beforeStickLoop) and offsets are computed inside the body, so
+    // each thread has its own.
+    //
+    // The tiled innermost level stays out of both windows: it is the SIMD
+    // span (sticks of innerTile elements) and is kept sequential.
+    //
+    // Both windows stop at the top two levels. A group reaching deeper fuses
+    // a dynamic level (e.g. seq) with the levels below it, and recovering the
+    // indices then costs several divides by that dynamic extent per iteration,
+    // against a body of a single stick. Capped at two, the group is at most
+    // batch x seq (one dynamic divide), and the remaining levels run as a
+    // sequential loop inside each fused iteration.
+    //
+    // bodyCost: one innermost iteration copies or converts one stick of
+    // innerTile elements (counted as a conversion between dlf16 and f32, a
+    // load and a store per vector, plus the multiply by the scalar when
+    // present), plus ~16 scalar ops for the split/transpose/merge indices.
+    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
+    GenOpMix perValue = {
+        {GenericOps::ConversionGop, 1}, {GenericOps::MemGop, 2}};
+    if (hasMulScalar)
+      perValue[GenericOps::MulGop] = 1;
+    KrnlParallelPlan plan(loopDef, enableCollapse,
+        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
+        /*collapseLastExclusiveDim=*/parLevels,
+        {.minTripCount = 4,
+            .bodyCost = WorkMix()
+                            .addSimd(perValue, rewriter.getF32Type(), innerTile)
+                            .addScalar({{GenericOps::ScalarOnlyGop, 16}})});
+    if (enableParallel) {
+      plan.tryCreateParallel(
+          create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
+    }
     Value scalarConst = hasMulScalar
                             ? create.math.constant(rewriter.getF32Type(),
                                   (double)fusion.mulScalar)
@@ -2978,14 +2789,20 @@ struct ZHighToZLowFusedExpandMulStickLowering
     // (dim/64 tiles of a 64-element convert), so it is both the narrowest
     // level and the one worth keeping vectorizable and sequential.
     //
-    // bodyCost is per iteration of that innermost level: one 64-element
-    // stick tile converted once and stored to N slots, so the "whole tile"
-    // digit.
+    // bodyCost is per iteration of that innermost level: one 64-element tile
+    // loaded in f32, multiplied by the scalar if any, converted to dlf16 with
+    // saturation (a min and a max) once, and stored to N slots.
+    GenOpMix perValue = {{GenericOps::ConversionGop, 1},
+        {GenericOps::MinMaxGop, 2}, {GenericOps::MemGop, 1 + N}};
+    if (mulScalar != 1.0f)
+      perValue[GenericOps::MulGop] = 1;
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0,
         /*parLastExclusiveDim=*/std::min(loopRank - 1, (int64_t)2),
         /*collapseLastExclusiveDim=*/loopRank - 1,
-        {.minTripCountForParallel = 4, .bodyCost = 1000});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addSimd(
+                perValue, rewriter.getF32Type(), /*len=*/64)});
 
     // USS list: 1 read (input) + N writes (same output tensor/alloc, N
     // distinct instances so each can carry its own beforeStickLoop offset).
@@ -3401,13 +3218,24 @@ struct ZHighToZLowFusedConcatExpandStickLowering
       //
       // bodyCost is measured per iteration of the *innermost level of the
       // bounds handed over*, i.e. one iteration of outer level A-1, and that
-      // is both operand loops in full: seq times 128/64 tiles times a
-      // 64-element convert fanned out to N stick writes. Far past the "whole
-      // tile" digit, so 1000 is the honest floor rather than an estimate.
+      // is both operand loops in full: every 64-element tile of dims [A, R),
+      // loaded in f32, multiplied by the scalar if any, converted to dlf16
+      // with saturation and fanned out to N stick writes (one more for the
+      // plain concat result, if kept). A dynamic size there (seq) gets the
+      // benefit of the doubt.
+      int64_t numWrites = N + (concatWriteIdx ? 1 : 0);
+      GenOpMix perValue = {{GenericOps::ConversionGop, 1},
+          {GenericOps::MinMaxGop, 2}, {GenericOps::MemGop, 1 + numWrites}};
+      if (hasMulScalar)
+        perValue[GenericOps::MulGop] = 1;
+      WorkMix bodyCost =
+          WorkMix().addSimd(perValue, rewriter.getF32Type(), concatDims[R - 1]);
+      for (int64_t d = A; d < R - 1; ++d)
+        bodyCost.mul(concatDims[d]);
       KrnlParallelPlan plan(outerLoopDef, enableCollapse,
           /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/maxId,
           /*collapseLastExclusiveDim=*/maxId,
-          {.minTripCountForParallel = 4, .bodyCost = 1000});
+          {.minTripCount = 4, .bodyCost = bodyCost});
       if (enableParallel) {
         plan.tryCreateParallel(create.krnl, op,
             "concat-expand-stick fused outer loop", outerLbs, outerUbs);
@@ -3587,11 +3415,17 @@ struct ZHighToZLowFusedUnstickSplitHeadsLowering
     // s (the conversion of the N sticks is unrolled inside the body, so s is
     // not a SIMD span). Single-level parallelism stays on the top two
     // levels, as in the other fused lowerings. bodyCost: one 64-element
-    // stick converted or copied per output.
+    // stick per output, converted to f32 or copied (counted as a conversion,
+    // a load and a store per vector).
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/3,
-        {.minTripCountForParallel = 4, .bodyCost = stickLen * N});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix()
+                            .addSimd({{GenericOps::ConversionGop, 1},
+                                         {GenericOps::MemGop, 2}},
+                                rewriter.getF32Type(), stickLen)
+                            .mul(N)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "unstick-split-heads fused loop", lbs, ubs);
@@ -3777,11 +3611,18 @@ struct ZHighToZLowFusedMulAddStickLowering
     // locations, so any run of levels may be collapsed (the tile itself is
     // fully unrolled in the body, so no level is a SIMD span). Single-level
     // parallelism stays on the top two levels, as in the other fused
-    // lowerings. bodyCost: one tile, with four reads and one write per value.
+    // lowerings. bodyCost: one tile: per value, two multiplies, an add,
+    // saturation (a min and a max) and a conversion, four f32 loads and a
+    // dlf16 store.
     KrnlParallelPlan plan(loopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/2,
         /*collapseLastExclusiveDim=*/R,
-        {.minTripCountForParallel = 4, .bodyCost = 5 * tile});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addSimd(
+                {{GenericOps::MulGop, 2}, {GenericOps::ArithmeticGop, 1},
+                    {GenericOps::MinMaxGop, 2}, {GenericOps::ConversionGop, 1},
+                    {GenericOps::MemGop, 5}},
+                rewriter.getF32Type(), tile)});
     if (enableParallel)
       plan.tryCreateParallel(
           create.krnl, op, "mul-add-stick fused loop", lbs, ubs);
@@ -3889,9 +3730,6 @@ void populateZHighToZLowConversionPattern(mlir::RewritePatternSet &patterns,
   patterns.insert<ZHighToZLowQuantizedStickOpLowering>(
       typeConverter, ctx, enableSIMD, enableParallel);
   patterns.insert<ZHighToZLowQuantizedMatMulOpLowering>(typeConverter, ctx);
-  // Extended transpose
-  patterns.insert<ZHighToZLowExtendedLayoutTransformLowering>(
-      typeConverter, ctx, enableParallel, enableCollapse, disableSaturation);
   // FusedOp: one pattern per zhigh.* kind.  The benefit-0 FusedOpInlineFallback
   // catch-all for unregistered kinds is in populateONNXToKrnlConversionPattern.
   patterns.insert<ZHighToZLowFusedExtLayoutTransformLowering>(

@@ -50,7 +50,7 @@ public:
     int64_t inputBitWidth = inputElemType.getIntOrFloatBitWidth();
     assert(inputBitWidth == 32 && "expected 32bit float");
     VectorType inputVecType = mlir::dyn_cast<VectorType>(inputType);
-    assert(VectorMachineSupport::requireCustomASM(
+    assert(MachineModel::simd().requireCustomASM(
                GenericOps::roundEvenGop, inputElemType) &&
            "expected custom requirement");
     // Common between scalar and vector

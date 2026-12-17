@@ -2,95 +2,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//===-- VectorMachineSupport.cpp - Helper for what SIMD ops are supported -===//
+//===-------- VectorModel.cpp - What SIMD ops the target supports ---------===//
 //
-// Copyright 2023-2024 The IBM Research Authors.
+// Copyright 2023-2026 The IBM Research Authors.
 //
 // =============================================================================
 
-#include "src/Dialect/Mlir/VectorMachineSupport.hpp"
-#include "src/Compiler/CompilerOptions.hpp"
+#include "src/MachineModel/VectorModel.hpp"
 
 #include "mlir/IR/BuiltinTypes.h"
-#include "llvm/Support/Debug.h"
-#include "llvm/TargetParser/X86TargetParser.h"
 
 #include <algorithm>
-
-#define DEBUG_TYPE "dialect_builder"
 
 using namespace mlir;
 
 namespace onnx_mlir {
 
 // =============================================================================
-// Handling of global vector machine support pointer
+// Methods shared among all VectorModel subclasses
 
-/*static*/ VectorMachineSupport
-    *VectorMachineSupport::globalVectorMachineSupport = nullptr;
-
-/*static*/ void VectorMachineSupport::setGlobalVectorMachineSupport(
-    const std::string &arch, const std::string &cpu, const std::string &attr) {
-  // IBM Z servers use march (deprecated mcpu), process here.
-  int64_t zArchNum = getZArchNum(arch, cpu);
-  if (zArchNum == 12) {
-    globalVectorMachineSupport = new ZArch12VectorMachineSupport();
-  } else if (zArchNum == 13) {
-    globalVectorMachineSupport = new ZArch13VectorMachineSupport();
-  } else if (zArchNum == 14) {
-    globalVectorMachineSupport = new ZArch14VectorMachineSupport();
-  } else if (zArchNum == 15) {
-    globalVectorMachineSupport = new ZArch15VectorMachineSupport();
-    // Intel uses arch, and arch=native returns a CPU name such as znver3.
-  } else if (llvm::X86::parseArchX86(arch, /*Only64Bit=*/true) !=
-             llvm::X86::CK_None) {
-    // Intel arch
-    if (cpu.compare("skylake") == 0 && attr.compare("avx2") == 0)
-      globalVectorMachineSupport = new AVX2x86VectorMachineSupport();
-    else
-      // Default seems to be SSE
-      globalVectorMachineSupport = new SSE42x86VectorMachineSupport();
-    // Arm uses arch, and arch=native returns apple-mXXX.
-  } else if (arch.compare("aarch64") == 0 || arch.compare("arm64") == 0 ||
-             arch.compare("apple-m1") == 0 || arch.compare("apple-m2") == 0 ||
-             arch.compare("apple-m3") == 0 || arch.compare("apple-m4") == 0) {
-    // Arm arch
-    globalVectorMachineSupport = new NeonVectorMachineSupport();
-  } else {
-    // Unknown: disable
-    globalVectorMachineSupport = new NoVectorMachineSupport();
-  }
-  assert(globalVectorMachineSupport &&
-         "failed to allocate vector machine support");
-  LLVM_DEBUG(llvm::dbgs() << "use SIMD arch " << getArchName() << "\n");
-}
-
-/*static*/ void VectorMachineSupport::clearGlobalVectorMachineSupport() {
-  if (!globalVectorMachineSupport)
-    return;
-  delete globalVectorMachineSupport;
-  globalVectorMachineSupport = nullptr;
-}
-
-// =============================================================================
-// Methods shared among all VectorMachineSupport classes and subclasses
-
-int64_t VectorMachineSupport::computeArchVectorLength(Type elementType) {
-  if (!hasSimd())
-    return 0;
-  int64_t simdBitSize = computeArchVectorBitWidth();
+int64_t VectorModel::getArchVL(Type elementType) const {
+  if (!isSupported())
+    return UNSUPPORTED;
+  int64_t simdBitSize = getArchVectorBitWidth();
   int64_t typeBitSize = elementType.getIntOrFloatBitWidth();
   assert(simdBitSize >= typeBitSize && simdBitSize % typeBitSize == 0 &&
          "bad machine vector length");
   return (simdBitSize / typeBitSize);
 }
 
-/*static*/ double VectorMachineSupport::getAvgArchVectorLength(GenOpMix &genOps,
-    Type elementType, int64_t &vectorizedOpNum, int64_t &scalarOpNum,
-    int64_t &maxVectorRegisterPressure) {
+double VectorModel::getAvgArchVL(GenOpMix &genOps, Type elementType,
+    int64_t &vectorizedOpNum, int64_t &scalarOpNum,
+    int64_t &maxVectorRegisterPressure) const {
   int64_t size = genOps.size();
   vectorizedOpNum = maxVectorRegisterPressure = 0;
-  if (!hasSimd()) {
+  if (!isSupported()) {
     scalarOpNum = size;
     return 1;
   }
@@ -110,14 +56,13 @@ int64_t VectorMachineSupport::computeArchVectorLength(Type elementType) {
       continue;
     }
     assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
-    int64_t vl = getArchVectorLength(genOp, elementType);
-    // If past last value, assume 1; otherwise use actual value.
+    int64_t vl = getArchVL(genOp, elementType);
     // Accumulate weighted scalar/vectorized num and vl length.
-    if (vl > 0)
+    if (vl > 1)
       vectorizedOpNum += num;
     else
       scalarOpNum += num;
-    // For VL, when an operation is scalar, it still process 1 element
+    // An op that does not vectorize still yields one value.
     int64_t processedValues = std::max(static_cast<int64_t>(1), vl);
     totProcessedValues += processedValues * num;
   }
@@ -132,12 +77,23 @@ int64_t VectorMachineSupport::computeArchVectorLength(Type elementType) {
   return totNum != 0 ? (1.0 * totProcessedValues) / (1.0 * totNum) : 1.0;
 }
 
+int64_t VectorModel::getMaxUnrollVL(int64_t vectorRegisterPressure) const {
+  int64_t vrNum = getArchVectorRegisterNum();
+  if (vectorRegisterPressure >= vrNum)
+    return 1;
+  if (vectorRegisterPressure * 2 >= vrNum)
+    return 2;
+  if (vectorRegisterPressure * 4 >= vrNum)
+    return 4;
+  return 8;
+}
+
 // =============================================================================
 // IBM Z servers
 // =============================================================================
 
-bool ZArch14VectorMachineSupport::needCustomASM(
-    GenericOps genOp, Type elementType) {
+bool ZArch14VectorModel::requireCustomASM(
+    GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   bool isFloat = mlir::isa<FloatType>(elementType);
   if (isFloat) {
@@ -152,16 +108,18 @@ bool ZArch14VectorMachineSupport::needCustomASM(
   return false;
 }
 
-int64_t ZArch14VectorMachineSupport::computeArchVectorLength(
-    GenericOps genOp, Type elementType) {
+int64_t ZArch14VectorModel::getArchVL(
+    GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   int64_t bitWidth = elementType.getIntOrFloatBitWidth();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = VectorModel::getArchVL(elementType);
   bool isFloat = mlir::isa<FloatType>(elementType);
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -232,23 +190,25 @@ int64_t ZArch14VectorMachineSupport::computeArchVectorLength(
 // This may be an approximation of the actual capabilities.
 // =============================================================================
 
-bool SSE42x86VectorMachineSupport::needCustomASM(
-    GenericOps genOp, Type elementType) {
+bool SSE42x86VectorModel::requireCustomASM(
+    GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   return false;
 }
 
-int64_t SSE42x86VectorMachineSupport::computeArchVectorLength(
-    GenericOps genOp, Type elementType) {
+int64_t SSE42x86VectorModel::getArchVL(
+    GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   int64_t bitWidth = elementType.getIntOrFloatBitWidth();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = VectorModel::getArchVL(elementType);
   bool isFloat = mlir::isa<FloatType>(elementType);
 
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; //// 1 - 16 byte operations.
@@ -329,23 +289,24 @@ int64_t SSE42x86VectorMachineSupport::computeArchVectorLength(
 // This may be an approximation of the actual capabilities.
 // =============================================================================
 
-bool NeonVectorMachineSupport::needCustomASM(
-    GenericOps genOp, Type elementType) {
+bool NeonVectorModel::requireCustomASM(
+    GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   return false;
 }
 
-int64_t NeonVectorMachineSupport::computeArchVectorLength(
-    GenericOps genOp, Type elementType) {
+int64_t NeonVectorModel::getArchVL(GenericOps genOp, Type elementType) const {
   assert(genOp < GenericOps::LastGop && "no metrics here, only genOps");
   int64_t bitWidth = elementType.getIntOrFloatBitWidth();
-  int64_t archVL = VectorMachineSupport::getArchVectorLength(elementType);
+  int64_t archVL = VectorModel::getArchVL(elementType);
   bool isFloat = mlir::isa<FloatType>(elementType);
 
   // Support shared between int and float.
   switch (genOp) {
   case GenericOps::ScalarOnlyGop:
-    return 1; // Must be scalar.
+    return 1;               // Must be scalar.
+  case GenericOps::CallGop: /* One call per vector, if issued per vector. */
+  case GenericOps::MemGop:  /* Full-width loads and stores. */
   case GenericOps::SelectGop:
   case GenericOps::ShuffleGop:
     return archVL; // 1 - 16 byte operations.
@@ -422,34 +383,5 @@ int64_t NeonVectorMachineSupport::computeArchVectorLength(
 
 // =============================================================================
 // Support for Generic Operation Mix
-
-GenOpMix computeGenOpMixUnion(const GenOpMix &mix1, const GenOpMix &mix2) {
-  GenOpMix u;
-  // Pick ops from the first mix.
-  for (auto pair : mix1) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    u[genOp] = num;
-  }
-  // Merge entries from the second mix.
-  for (auto pair : mix2) {
-    GenericOps genOp = pair.first;
-    int64_t num = pair.second;
-    if (u.find(genOp) != u.end()) {
-      // Merge the 2 operation counts/metrics.
-      if (genOp == GenericOps::EstimatedVectorRegisterPressure) {
-        // For register pressure, pick the max of both.
-        u[genOp] = std::max(u[genOp], num);
-      } else {
-        // For operation count, use the sum of both
-        u[genOp] += num;
-      }
-    } else {
-      // First time we have this.
-      u[genOp] = num;
-    }
-  }
-  return u;
-}
 
 } // namespace onnx_mlir

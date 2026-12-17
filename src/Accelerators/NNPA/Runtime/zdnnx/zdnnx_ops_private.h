@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <sys/time.h>
 
+#ifdef ZDNNX_WITH_OMP
+#include <omp.h>
+#endif
+
 #include "zdnnx.h"
 
 typedef enum ElemementwiseOp {
@@ -65,9 +69,12 @@ typedef enum ElemementwiseOp {
 #endif
 
 #ifdef ZDNNX_WITH_OMP
+// Inside a parallel region (e.g. an op built from other ops, such as SDPA),
+// the thread already owns a zAIU, so run sequentially: a nested parallel
+// region would be serialized anyway and only add tiling overhead.
 #define ZDNNX_CALL_FUNC(msg, seq_func, omp_func, ...)                          \
   ZDNNX_START_TIMING();                                                        \
-  if (zdnnx_get_num_zaiu_threads() == 1)                                       \
+  if (zdnnx_get_num_zaiu_threads() == 1 || omp_in_parallel())                  \
     status = seq_func(__VA_ARGS__);                                            \
   else                                                                         \
     status = omp_func(__VA_ARGS__);                                            \

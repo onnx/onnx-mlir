@@ -216,6 +216,13 @@ bool hasShapeAndRank(Operation *op) {
   return true;
 }
 
+/// Test if 'value' is a tensor with a static shape and no elements.
+bool isEmptyTensor(Value value) {
+  if (ShapedType shapedType = mlir::dyn_cast<ShapedType>(value.getType()))
+    return shapedType.hasStaticShape() && shapedType.getNumElements() == 0;
+  return false;
+}
+
 bool areInSameBlock(ArrayRef<Operation *> ops) {
   return llvm::all_of(ops,
       [&](Operation *op) { return op->getBlock() == ops.front()->getBlock(); });
@@ -714,6 +721,8 @@ Type convertONNXTypeToMLIRType(
   // Newer ONNX enum values that are not yet supported by onnx-mlir.
   case onnx::TensorProto_DataType::TensorProto_DataType_FLOAT4E2M1:
   case onnx::TensorProto_DataType::TensorProto_DataType_FLOAT8E8M0:
+  case onnx::TensorProto_DataType::TensorProto_DataType_FLOAT6E2M3:
+  case onnx::TensorProto_DataType::TensorProto_DataType_FLOAT6E3M2:
   case onnx::TensorProto_DataType::TensorProto_DataType_UINT2:
   case onnx::TensorProto_DataType::TensorProto_DataType_INT2:
   case onnx::TensorProto_DataType::TensorProto_DataType_COMPLEX64:

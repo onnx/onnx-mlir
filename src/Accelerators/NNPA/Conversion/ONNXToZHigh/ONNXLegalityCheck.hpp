@@ -50,6 +50,16 @@ bool meetPoolParamRestrictions(mlir::Operation *op, int64_t inputShape,
     int64_t kernelShape, int64_t strides, int64_t outputShape,
     mlir::StringRef paddingType);
 
+/// Get the scale applied to Q * K^T by an attention op: the scale attribute,
+/// or 1/sqrt(head_size) if it is absent. Return false if the scale is absent
+/// and the head size is not static.
+bool getAttentionScale(mlir::ONNXAttentionOp op, float &scale);
+
+/// Check whether an attention op can be lowered to zhigh.SDPA3D. The reason why
+/// it cannot is reported only if `report` is true.
+bool isAttentionSuitableForSDPA3D(mlir::ONNXAttentionOp op,
+    const onnx_mlir::DimAnalysis *dimAnalysis, bool report);
+
 bool onnxToZHighUnsupportedReport(
     mlir::Operation *op, const std::string &message);
 

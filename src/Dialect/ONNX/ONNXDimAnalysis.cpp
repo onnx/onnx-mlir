@@ -1406,7 +1406,7 @@ void DimAnalysis::analyzeShapeConcatForScaling(Operation *concatOp,
     return;
 
   // Helper: Extract DimOp from a value, unwrapping Squeeze if present.
-  auto extractDimOp = [this](Value elem) -> ONNXDimOp {
+  auto extractDimOp = [](Value elem) -> ONNXDimOp {
     Value dimValue = resolveThroughFusedOp(elem);
     if (auto squeezeOp = dimValue.getDefiningOp<ONNXSqueezeOp>())
       dimValue = squeezeOp.getData();

@@ -14,10 +14,12 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/TargetParser/AArch64TargetParser.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/X86TargetParser.h"
 
 #include <filesystem>
+#include <iterator>
 #include <sstream>
 
 #include "ExternalUtil.hpp"
@@ -96,6 +98,11 @@ bool disableOMPNowait;                                 // onnx-mlir only
 int64_t collapseMinParTripCountFloor;                  // common for both
 int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
+int64_t parallelForkCost;                              // common for both
+int64_t parallelForkCostStatic = -1;                   // common for both
+bool disableGemmSmallN;                                // common for both
+int64_t parallelExpectedThreads = -1;                  // onnx-mlir only;
+                                                       // set by --parallel=<N>
 bool disableSimdOption;                                // onnx-mlir only
 bool enableFastMathOption;                             // onnx-mlir only
 bool disableRecomposeOption;                           // onnx-mlir only
@@ -733,11 +740,61 @@ static llvm::cl::opt<bool, true> onnxOpTransformReportOpt(
     llvm::cl::location(onnxOpTransformReport), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirOptions));
 
-static llvm::cl::opt<bool, true> enableParallelOpt("parallel",
-    llvm::cl::desc("Enable parallelization (default=false)\n"
-                   "Set to 'true' if you want to enable parallelization."),
-    llvm::cl::location(enableParallel), llvm::cl::init(false),
+// --parallel takes an optional thread count: bare --parallel enables
+// parallelism with the target's expected thread count; --parallel=N, N > 0,
+// enables it and has the compile-time parallel decisions assume N threads;
+// --parallel=0 disables it, as when the option is absent. A string option
+// parsed in the callback, because llvm::cl::parser<long> is final on Linux.
+//
+// The help text names the target's default thread count, which comes from the
+// machine model. That model lives in a library that links this one, so the
+// driver supplies the default, for the target given on its command line,
+// before the options are parsed (setParallelOptHelpDefault). Without it, the
+// help says how to get it.
+static std::string buildParallelOptHelp(const std::string &targetDefault) {
+  return "Enable parallelization (default: off).\n"
+         "--parallel or --parallel=true enables it; --parallel=<N> (N >= 2)\n"
+         "also has the compile-time parallel decisions assume N threads\n"
+         "instead of the target's default (" +
+         targetDefault +
+         ";\nthe target comes from -march, not the host). The run-time thread\n"
+         "count is still set by OMP_NUM_THREADS. --parallel=false or\n"
+         "--parallel=0 disables it.";
+}
+// Outlives the option, which keeps a reference to it.
+static std::string parallelOptHelp =
+    buildParallelOptHelp("use -march=<target> --help to see it");
+static llvm::cl::opt<std::string> enableParallelOpt("parallel",
+    llvm::cl::desc(parallelOptHelp), llvm::cl::value_desc("N"),
+    llvm::cl::ValueOptional, llvm::cl::callback([](const std::string &arg) {
+      // true / false as for the former boolean option; 0 is false; N >= 2 is a
+      // thread count. 1 is rejected rather than given a meaning: "parallel on
+      // one thread" is neither on nor off.
+      int64_t threads = 0;
+      if (arg.empty() || arg == "true") {
+        enableParallel = true;
+      } else if (arg == "false" || arg == "0") {
+        enableParallel = false;
+      } else if (!llvm::StringRef(arg).getAsInteger(10, threads) &&
+                 threads >= 2) {
+        enableParallel = true;
+      } else {
+        llvm::errs() << "onnx-mlir: --parallel expects true, false or a "
+                        "thread count N >= 2 (--parallel=false disables), "
+                        "got '"
+                     << arg << "'\n";
+        exit(1);
+      }
+      parallelExpectedThreads = threads >= 2 ? threads : -1;
+    }),
     llvm::cl::cat(OnnxMlirOptions));
+
+void setParallelOptHelpDefault(
+    const std::string &targetName, int64_t expectedThreads) {
+  parallelOptHelp = buildParallelOptHelp(
+      targetName + ": " + std::to_string(expectedThreads) + " threads");
+  enableParallelOpt.setDescription(parallelOptHelp);
+}
 
 static llvm::cl::opt<bool, true> disableCollapseOpt("disable-collapse",
     llvm::cl::desc(
@@ -758,7 +815,7 @@ static llvm::cl::opt<bool, true> disableOMPNowaitOpt("disable-omp-nowait",
     llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
 
 // Overrides for the target-derived parallel cost model constants; see
-// src/Dialect/Mlir/ParallelMachineSupport.hpp for what each one means. A
+// src/MachineModel/ParallelModel.hpp for what each one means. A
 // negative value, the default, means "use the target's own value". These are
 // common to both drivers on purpose: the lit tests that pin down a collapse
 // decision run under onnx-mlir-opt, which sees only the common and opt
@@ -774,8 +831,9 @@ static llvm::cl::opt<int64_t, true> collapseMinParTripCountFloorOpt(
 static llvm::cl::opt<int64_t, true> collapseMinAmortWorkOpt(
     "collapse-min-amort-work",
     llvm::cl::desc(
-        "Smallest number of elements one fused iteration must cover for\n"
-        "an index rematerialization chain to stay amortized (default=-1,\n"
+        "Smallest amount of work, in work units, one fused iteration must\n"
+        "cover for an index rematerialization chain to stay amortized\n"
+        "(default=-1,\n"
         "meaning use the target's own value)."),
     llvm::cl::location(collapseMinAmortWork), llvm::cl::init(-1),
     llvm::cl::cat(OnnxMlirCommonOptions));
@@ -786,6 +844,49 @@ static llvm::cl::opt<int64_t, true> collapseMaxForkCountOpt(
         "Largest statically known fork count accepted without penalty\n"
         "(default=-1, meaning use the target's own value)."),
     llvm::cl::location(collapseMaxForkCount), llvm::cl::init(-1),
+    llvm::cl::cat(OnnxMlirCommonOptions));
+
+static llvm::cl::opt<int64_t, true> parallelForkCostOpt("parallel-fork-cost",
+    llvm::cl::desc(
+        "Cost of entering one parallel region, in work units (about one\n"
+        "simple instruction each, scalar or SIMD). A region under a loop with\n"
+        "a trip count known only at run time is only placed when its work\n"
+        "per thread repays this cost; see also --parallel-fork-cost-static.\n"
+        "=1 turns these checks off: every region repays a cost of 1, so\n"
+        "regions are placed by their trip counts alone, as before the fork\n"
+        "cost model. Default=-1, meaning use the target's own value."),
+    llvm::cl::location(parallelForkCost), llvm::cl::init(-1),
+    llvm::cl::cat(OnnxMlirCommonOptions));
+
+// Stored as -1 (not given: use the target's own value), 0 or 1.
+//
+// true keeps a nest sequential unless parallel is estimated to be about 2x
+// faster on 4 threads, fork cost included. false can be faster when threads
+// start more cheaply than the target's fork cost assumes, or when an op's
+// work is underestimated; lit tests on tiny static shapes also use it, so
+// that they still cover the parallel code they were written for. Lowerings
+// that estimate their work (KrnlParallelCost::bodyCost): elementwise ops,
+// full reductions, LayerNorm, GridSample, Gather, Slice, Concat, Expand,
+// Scatter, Transpose, LayoutTransform and the NNPA layout ops.
+static llvm::cl::opt<bool> parallelForkCostStaticOpt(
+    "parallel-fork-cost-static",
+    llvm::cl::desc(
+        "Also apply --parallel-fork-cost to loop nests whose trip counts are\n"
+        "all known at compile time (it always applies under a loop with a\n"
+        "run-time trip count). true: such a nest stays sequential unless\n"
+        "parallel is estimated to be clearly faster. false: its trip counts\n"
+        "alone decide. Only for ops whose lowering estimates its work.\n"
+        "Default: true for z16, z17 and apple-m*, false for other targets."),
+    llvm::cl::callback(
+        [](const bool &on) { parallelForkCostStatic = on ? 1 : 0; }),
+    llvm::cl::cat(OnnxMlirCommonOptions));
+
+static llvm::cl::opt<bool, true> disableGemmSmallNOpt("disable-gemm-small-n",
+    llvm::cl::desc(
+        "Disable the small-N Gemm kernel (Gemm with a small static N, the\n"
+        "number of output columns, and a static K); use the generic tiled\n"
+        "kernel instead (default=false)."),
+    llvm::cl::location(disableGemmSmallN), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirCommonOptions));
 
 static llvm::cl::opt<bool, true> disableSimdOptionOpt("disable-simd",
@@ -903,8 +1004,8 @@ static llvm::cl::opt<bool, true> disableEliminateWriteOnlyAllocOpt(
 
 static llvm::cl::opt<bool, true> disableFusedOpOpt("disable-fused-op",
     llvm::cl::desc("Disable ONNXFusedOp (region-based) container for supported "
-                   "fusion patterns; fall back to hardcoded composite ops. "
-                   "Default is false (fused-op is on)."),
+                   "fusion patterns; the matched ops are then lowered one by "
+                   "one. Default is false (fused-op is on)."),
     llvm::cl::location(disableFusedOp), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirOptions));
 
@@ -1115,6 +1216,24 @@ std::string customEnvFlags;
 // =============================================================================
 // Methods for setting and getting compiler variables.
 
+std::string scanOptionValue(
+    int argc, const char *const *argv, llvm::StringRef name) {
+  std::string value;
+  for (int i = 1; i < argc; ++i) {
+    llvm::StringRef arg(argv[i]);
+    if (!arg.consume_front("-"))
+      continue;
+    arg.consume_front("-");
+    if (!arg.consume_front(name))
+      continue;
+    if (arg.consume_front("="))
+      value = arg.str();
+    else if (arg.empty() && i + 1 < argc)
+      value = argv[++i];
+  }
+  return value;
+}
+
 // The customEnvFlags must be scanned before the normal options.
 bool parseCustomEnvFlagsCommandLineOption(
     int argc, const char *const *argv, llvm::raw_ostream *errs) {
@@ -1233,6 +1352,10 @@ int64_t getZArchNum(const std::string &arch, const std::string cpu) {
   return num;
 }
 
+bool isAppleSiliconArch(const std::string &arch) {
+  return llvm::StringRef(arch).starts_with("apple-m");
+}
+
 std::string getTargetArchOption(bool forLLVMToolchain) {
   // LLVM toolchain wants a --march=systemz for all z machines; the specific
   // Z architecture will be specified with the LLVM Toolchain --mcpu.
@@ -1241,9 +1364,9 @@ std::string getTargetArchOption(bool forLLVMToolchain) {
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1)
       return "--march=systemz";
-    // On mac, llc --version seem to want aarch64 or arm64.
-    if (march == "apple-m1" || march == "apple-m2" || march == "apple-m3" ||
-        march == "apple-m4")
+    // On Apple silicon, llc wants aarch64 or arm64, for every apple-m* name
+    // (including ones newer than this LLVM knows, e.g. from --march=native).
+    if (isAppleSiliconArch(march))
       return "--march=arm64";
     // On x86, llc wants x86-64; the specific CPU is given with --mcpu.
     if (isX86Arch(march))
@@ -1261,8 +1384,14 @@ void setTargetCPU(const std::string &cpu) {
 
 void clearTargetCPU() { mcpu.clear(); }
 
-// As the LLVM tooling for Z may not support the latest, cap it by this
-// --mcpu=arch{MAX_LLVM_Z_ARCH_LEVEL} value.
+// Highest IBM Z architecture level passed to the LLVM tools. Any newer --march
+// is lowered to this level.
+// TODO: LLVM already supports arch15 (z17), but we cap at arch14 (z16) because
+// arch15 code ran slower on z17. On granite-embedding-97m-r2 (2026-12-08), CPU
+// time was 4% higher, with unstick-split-heads +13%, Where +26%, and
+// mul-add-stick +9%. Revisit with a newer LLVM.
+// To get arch15 code anyway, pass "-Xopt --mcpu=arch15 -Xllc --mcpu=arch15":
+// opt and llc use the last --mcpu given, and these come after the capped one.
 #define MAX_LLVM_Z_ARCH_LEVEL 14
 
 std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
@@ -1276,12 +1405,18 @@ std::string getTargetCPUOption(bool forLLVMToolchain, bool cpuOnly) {
     // Handle special case for Z.
     int64_t zArchNum = getZArchNum(march, mcpu);
     if (zArchNum != -1) {
-      // Cap at max supported LLVM level.
-      zArchNum = std::min(zArchNum, (int64_t)MAX_LLVM_Z_ARCH_LEVEL);
+      // Cap at the max supported LLVM level.
+      zArchNum = std::min<int64_t>(zArchNum, MAX_LLVM_Z_ARCH_LEVEL);
       return str.append("arch" + std::to_string(zArchNum));
     }
     // Pass the x86 CPU given by --march (e.g. "znver3"), unless --mcpu is set.
     if (mcpu.empty() && march != "x86-64" && isX86Arch(march))
+      return str + march;
+    // Pass the Apple silicon CPU given by --march (e.g. "apple-m4"), unless
+    // --mcpu is set, if this LLVM knows it: llc replaces an unknown CPU by a
+    // generic one, which gives worse code than its default for the triple.
+    if (mcpu.empty() && isAppleSiliconArch(march) &&
+        llvm::AArch64::parseCpu(march))
       return str + march;
   }
   return (mcpu != "") ? str + mcpu : "";

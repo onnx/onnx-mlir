@@ -69,8 +69,9 @@ struct ONNXExpandOpLowering : public OpConversionPattern<ONNXExpandOp> {
     // The nest is order-independent all the way down -- every output element is
     // written once and reads only from the input -- so the collapse claim may
     // safely be the whole search window.
-    // bodyCost 1: one innermost iteration is a load and a store, or just a
-    // store when the input is a scalar hoisted out of the nest.
+    // bodyCost: one innermost iteration is a scalar load and a store with an
+    // address op (just a store when the input is a scalar hoisted out of the
+    // nest, counted as the general case).
     //
     // Window: the top two levels, as before, widened to three for rank 4 and
     // up (still leaving out the innermost level). Two levels suffice for a
@@ -84,7 +85,9 @@ struct ONNXExpandOpLowering : public OpConversionPattern<ONNXExpandOp> {
     KrnlParallelPlan plan(outputLoopDef, enableCollapse,
         /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
         /*collapseLastExclusiveDim=*/parLevels,
-        {.minTripCountForParallel = 4, .bodyCost = 1});
+        {.minTripCount = 4,
+            .bodyCost = WorkMix().addScalar(
+                {{GenericOps::ScalarOnlyGop, 1}, {GenericOps::MemGop, 2}})});
     if (enableParallel)
       plan.tryCreateParallel(create.krnl, op, "expand", lbs, ubs);
 

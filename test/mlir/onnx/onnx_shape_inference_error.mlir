@@ -137,6 +137,7 @@ func.func @test_split_sizes_do_not_sum_to_axis_dim(%arg0 : tensor<16x32x64xf32>)
   "onnx.Return"(%0) : (tensor<*xf32>) -> ()
 }
 
+// -----
 
 //===----------------------------------------------------------------------===//
 /// Unsupported and invalid configurations for ONNXSliceOp.
@@ -251,6 +252,36 @@ func.func @test_slice_mismatched_steps(
   %result = "onnx.Slice"(%data, %starts, %ends, %axes, %steps) :
       (tensor<2x4xf32>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>,
       tensor<2xi64>) -> tensor<*xf32>
+  return %result : tensor<*xf32>
+}
+
+// -----
+
+func.func @test_slice_dynamic_ends(%data: tensor<2x4xf32>,
+    %starts: tensor<1xi64>, %ends: tensor<?xi64>) -> tensor<*xf32> {
+  %axes = onnx.Constant dense<[0]> : tensor<1xi64>
+  %none = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+3 {{end input parameter could not be processed}}
+  // expected-error @+2 {{Failed to scan parameters successfully}}
+  // expected-error @+1 {{shape inference failed}}
+  %result = "onnx.Slice"(%data, %starts, %ends, %axes, %none) :
+      (tensor<2x4xf32>, tensor<1xi64>, tensor<?xi64>, tensor<1xi64>,
+      none) -> tensor<*xf32>
+  return %result : tensor<*xf32>
+}
+
+// -----
+
+func.func @test_slice_dynamic_steps(%data: tensor<2x4xf32>,
+    %starts: tensor<1xi64>, %ends: tensor<1xi64>,
+    %steps: tensor<?xi64>) -> tensor<*xf32> {
+  %none = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+3 {{step input parameter could not be processed}}
+  // expected-error @+2 {{Failed to scan parameters successfully}}
+  // expected-error @+1 {{shape inference failed}}
+  %result = "onnx.Slice"(%data, %starts, %ends, %none, %steps) :
+      (tensor<2x4xf32>, tensor<1xi64>, tensor<1xi64>, none,
+      tensor<?xi64>) -> tensor<*xf32>
   return %result : tensor<*xf32>
 }
 
