@@ -11,6 +11,7 @@ add_onnx_mlir_library(OMONNXToLinalg
   NN/Conv.cpp
   Tensor/Concat.cpp
   Tensor/Constant.cpp
+  Tensor/Flatten.cpp
   Tensor/Identity.cpp
   Tensor/Reshape.cpp
   Tensor/Shape.cpp
