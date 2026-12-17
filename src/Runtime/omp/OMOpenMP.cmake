@@ -37,12 +37,15 @@ set(ONNX_MLIR_OMP_RUNTIME_NAME "libomp" CACHE STRING
 set(OMP_RUNTIME_NAME_DEFINITION
   OM_OMP_RUNTIME_BASE_NAME="${ONNX_MLIR_OMP_RUNTIME_NAME}")
 
-# File name of the shared runtime, and the libomp build dir that produces it
-# (see add_libomp_build in src/Runtime/omp/CMakeLists.txt).
+# File name of the shared runtime.
 set(OMP_SHARED_NAME ${ONNX_MLIR_OMP_RUNTIME_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX})
-set(OMP_SHARED_BUILD_SRC_DIR
-  ${ONNX_MLIR_BIN_ROOT}/src/Runtime/omp/libomp-shared/openmp/runtime/src)
+
+# Build dir of src/Runtime/omp. Each libomp build (add_libomp_build in
+# src/Runtime/omp/CMakeLists.txt) puts its products, the library and omp.h,
+# in ${OMP_TOPDIR}/libomp-<kind>/${OMP_PRODUCT_SUBDIR}, kind shared or static.
+set(OMP_TOPDIR ${ONNX_MLIR_BIN_ROOT}/src/Runtime/omp)
+set(OMP_PRODUCT_SUBDIR openmp/runtime/src)
 
 # The omp.h that the libomp build generates, for C code compiled with
 # -fopenmp (zDNNx). It exists once the ompruntime target is built.
-set(ONNX_MLIR_OMP_INCLUDE_DIR ${OMP_SHARED_BUILD_SRC_DIR})
+set(ONNX_MLIR_OMP_INCLUDE_DIR ${OMP_TOPDIR}/libomp-shared/${OMP_PRODUCT_SUBDIR})

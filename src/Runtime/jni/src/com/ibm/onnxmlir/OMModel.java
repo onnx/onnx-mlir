@@ -147,7 +147,7 @@ public class OMModel {
 			      PosixFilePermissions.fromString("rwx------"));
 
 			String name = lib.getFileName().toString();
-			if (name.startsWith("libompruntimeloader."))
+			if (name.equals(System.mapLibraryName("ompruntimeloader")))
 			    loader = lib;
 			else
 			    libs.add(lib);

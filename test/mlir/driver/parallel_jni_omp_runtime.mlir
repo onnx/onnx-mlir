@@ -13,16 +13,16 @@
 // RUN: rm -rf %t.dir && mkdir -p %t.dir
 
 // RUN: onnx-mlir -O3 --EmitJNI --parallel %s -o %t.dir/parallel | FileCheck --check-prefix=COMPILE %s
-// RUN: %python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" %t.dir/parallel.jar | FileCheck --check-prefix=SHARED -DOMPRT=%omp_runtime_name %s
+// RUN: %python -m zipfile -l %t.dir/parallel.jar | FileCheck --check-prefix=SHARED -DOMPRT=%omp_runtime_name %s
 
 // RUN: onnx-mlir -O3 --EmitJNI -lompruntime %s -o %t.dir/lib | FileCheck --check-prefix=COMPILE %s
-// RUN: %python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" %t.dir/lib.jar | FileCheck --check-prefix=SHARED -DOMPRT=%omp_runtime_name %s
+// RUN: %python -m zipfile -l %t.dir/lib.jar | FileCheck --check-prefix=SHARED -DOMPRT=%omp_runtime_name %s
 
 // RUN: onnx-mlir -O3 --EmitJNI -lompruntime --omp-runtime=static %s -o %t.dir/static | FileCheck --check-prefix=COMPILE %s
-// RUN: %python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" %t.dir/static.jar | FileCheck --check-prefix=NO-RUNTIME --implicit-check-not=%omp_runtime_name. --implicit-check-not=libompruntimeloader %s
+// RUN: %python -m zipfile -l %t.dir/static.jar | FileCheck --check-prefix=NO-RUNTIME --implicit-check-not=%omp_runtime_name. --implicit-check-not=libompruntimeloader %s
 
 // RUN: onnx-mlir -O3 --EmitJNI %s -o %t.dir/none | FileCheck --check-prefix=COMPILE %s
-// RUN: %python -c "import sys, zipfile; print('\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))" %t.dir/none.jar | FileCheck --check-prefix=NO-RUNTIME --implicit-check-not=%omp_runtime_name. --implicit-check-not=libompruntimeloader %s
+// RUN: %python -m zipfile -l %t.dir/none.jar | FileCheck --check-prefix=NO-RUNTIME --implicit-check-not=%omp_runtime_name. --implicit-check-not=libompruntimeloader %s
 
 // RUN: rm -rf %t.dir
 

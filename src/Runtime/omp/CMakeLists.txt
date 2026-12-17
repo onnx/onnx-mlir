@@ -21,7 +21,7 @@ if(NOT OMP_SUPPORTED)
   return()
 endif()
 
-set(OMP_TOPDIR ${CMAKE_CURRENT_BINARY_DIR})
+# OMP_TOPDIR (this build dir) and OMP_PRODUCT_SUBDIR come from OMOpenMP.cmake.
 set_directory_properties(PROPERTIES EP_BASE ${OMP_TOPDIR})
 include(ExternalProject)
 
@@ -124,7 +124,8 @@ function(add_libomp_build name kind extra_args)
     ${ONNX_MLIR_SRC_ROOT}/utils/clone-mlir.sh)
 endfunction()
 
-set(OMP_SHARED_LIB ${OMP_SHARED_BUILD_SRC_DIR}/${OMP_SHARED_NAME})
+set(OMP_SHARED_LIB
+  ${OMP_TOPDIR}/libomp-shared/${OMP_PRODUCT_SUBDIR}/${OMP_SHARED_NAME})
 # On Linux, libomp's version script (exports_so.txt) exports only its C API.
 # On macOS nothing limits the exports, and libomp's weak C++ template
 # instances (e.g. __kmp_suspend_32<...>) would be exported: dyld merges weak
@@ -144,7 +145,7 @@ set(OMP_DEPENDS OMompShared)
 set(OMP_BYPRODUCTS ${OMP_SHARED_LIB})
 
 if (NOT ONNX_MLIR_ENABLE_PYRUNTIME_LIGHT)
-  set(OMP_STATIC_LIB ${OMP_TOPDIR}/libomp-static/openmp/runtime/src/libomp.a)
+  set(OMP_STATIC_LIB ${OMP_TOPDIR}/libomp-static/${OMP_PRODUCT_SUBDIR}/libomp.a)
   add_libomp_build(OMomp static "-DLIBOMP_ENABLE_SHARED=OFF")
   list(APPEND OMP_COPY_COMMANDS
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

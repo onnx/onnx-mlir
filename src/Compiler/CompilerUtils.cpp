@@ -453,25 +453,24 @@ static int genJniObject(const mlir::OwningOpRef<ModuleOp> &module,
   return rc != 0 ? CompilerFailureInGenJniObj : CompilerSuccess;
 }
 
-// Whether a model that links the OpenMP runtime links its shared form:
-// --omp-runtime=shared and the shared runtime (libomp.so/.dylib,
-// OM_OMP_RUNTIME_NAME) is in the library directory. Without it (e.g. a
-// package that ships only libompruntime.a), the static, hidden link is used
-// instead (see ompRuntimeLinkArg), with a warning.
-static bool useSharedOMPRuntime() {
+// Path of the shared OpenMP runtime (libomp.so/.dylib, OM_OMP_RUNTIME_NAME)
+// that a model links, or "" for the static form: with --omp-runtime=static,
+// or when the shared runtime is not in the library directory (e.g. a package
+// that ships only libompruntime.a), with a warning.
+static std::string sharedOMPRuntimePath() {
   if (ompRuntime != OMPRuntimeShared)
-    return false;
-  static const bool found = [] {
+    return "";
+  static const std::string path = [] {
     llvm::SmallString<256> lib(getLibraryPath());
     llvm::sys::path::append(lib, OM_OMP_RUNTIME_NAME);
-    bool exists = llvm::sys::fs::exists(lib);
-    if (!exists)
-      llvm::errs() << "warning: " << lib
-                   << " not found, embedding the static OpenMP runtime "
-                      "instead (as with --omp-runtime=static)\n";
-    return exists;
+    if (llvm::sys::fs::exists(lib))
+      return lib.str().str();
+    llvm::errs() << "warning: " << lib
+                 << " not found, embedding the static OpenMP runtime "
+                    "instead (as with --omp-runtime=static)\n";
+    return std::string();
   }();
-  return found;
+  return path;
 }
 
 // Whether the model being compiled depends on the shared OpenMP runtime: it
@@ -480,7 +479,7 @@ static bool useSharedOMPRuntime() {
 static bool modelNeedsSharedOMPRuntime() {
   return llvm::is_contained(getCompilerConfig(CCM_SHARED_LIB_DEPS),
              OM_OMP_RUNTIME_LIB_TOKEN) &&
-         useSharedOMPRuntime();
+         !sharedOMPRuntimePath().empty();
 }
 
 // Link argument for the OpenMP runtime, needed by models compiled with
@@ -489,7 +488,8 @@ static bool modelNeedsSharedOMPRuntime() {
 // shared libomp.so/.dylib and libompruntime.a; --omp-runtime selects which one
 // the model uses. May add to sharedLibOpts.
 static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
-  if (useSharedOMPRuntime()) {
+  std::string sharedPath = sharedOMPRuntimePath();
+  if (!sharedPath.empty()) {
     // Shared: the model depends on libomp.so, which the runtimes
     // (ExecutionSession, RunONNXLib, OMModel.java) load before the model, so
     // that all models in a process share one copy, or reuse a libomp another
@@ -503,9 +503,7 @@ static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
     // process at the first call.
     sharedLibOpts.emplace_back("-Wl,-z,now");
 #endif
-    llvm::SmallString<256> lib(getLibraryPath());
-    llvm::sys::path::append(lib, OM_OMP_RUNTIME_NAME);
-    return lib.str().str();
+    return sharedPath;
   }
   // Static: libompruntime.a (a static libomp) is embedded in the model. Keep
   // its symbols private to the model, so that the model's OpenMP code always

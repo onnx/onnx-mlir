@@ -38,7 +38,7 @@ JNIEXPORT jint JNICALL Java_com_ibm_onnxmlir_OMModel_load_1omp_1runtime(
     JNIEnv *env, jclass cls, jstring dir) {
   (void)cls;
   if (!dir)
-    return omLoadOMPRuntime(NULL);
+    return 1;
   const char *cdir = (*env)->GetStringUTFChars(env, dir, NULL);
   if (!cdir)
     return 1;
