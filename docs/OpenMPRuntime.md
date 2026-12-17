@@ -43,6 +43,27 @@ The model only names its dependency (soname `libompruntime.so`, or `@rpath/libom
 
 Otherwise loading the model fails with an error naming `libompruntime.so`.
 
+## How the runtime is found and loaded
+
+**What the system loader does, and does not do.** When the system loader resolves a dependency by name, such as the model's `libompruntime.so`, it first looks for a library of that name already in the process, and uses it. So once one copy is loaded, every later model shares it. What it cannot do is find the file the first time: the model carries no path, and the loader only searches `LD_LIBRARY_PATH`, rpaths and the system directories. And when a program loads a library *by path*, the loader loads that file even if a library of the same name is already in the process: it cannot know that the two files are interchangeable.
+
+**The onnx-mlir loader.** `src/Runtime/OMOMPRuntimeLoader.c` fills that gap. It provides one service, "make sure one `libompruntime` is loaded": if a copy is already in the process (found by name with `dlopen(..., RTLD_NOLOAD)`), it keeps it; otherwise it loads `libompruntime` by path, with `RTLD_LOCAL | RTLD_NODELETE`, and never unloads it. It has two entry points:
+
+* `omLoadOMPRuntime(dir)`, when the caller knows the directory (Java);
+* `omLoadOMPRuntimeNextTo()`, which looks next to the binary the loader is built into, then in its `../lib`. It finds that binary with `dladdr` on its own code, made absolute with `realpath` (for the main executable, through its own path: `/proc/self/exe` on Linux, `_NSGetExecutablePath` on macOS). ExecutionSession and `run-onnx-lib` use it.
+
+The file is compiled into each user (the `OMExecutionSession` library, `run-onnx-lib`, and the Java loader library), not built as a shared library of its own: `dladdr` must report the binary that uses it (for example `PyRuntimeC*.so`), not the loader's own file.
+
+**Java.** A model jar built with `--EmitJNI` carries, next to `libmodel.so`, the `libompruntime.so` of the onnx-mlir build that compiled it, and `libompruntimeloader.so`, the loader above with a JNI entry point. When `OMModel` is first used, it extracts the jar's libraries into a temporary directory next to the jar (the system loader can only load files), loads `libompruntimeloader`, calls it with that directory, then loads the model, whose dependency binds to the loaded runtime. The temporary files are deleted once loaded. The loader library is needed because Java alone cannot do it:
+
+* Java cannot ask whether a library is already loaded.
+* `System.load` loads by path, and the JVM does not load one library file in two class loaders, so each model jar extracts its own copy: without the loader, each jar would load its own runtime.
+* The model's own JNI code runs only once the model, and so its dependency on `libompruntime`, is loaded: too late.
+
+With several model jars in one JVM, each loads its own small loader library, and all of them find and use the one `libompruntime` already loaded. In static mode, the jar carries neither: the model embeds its own runtime.
+
+A jar is therefore self-contained: it can be moved to another directory or machine, with the same OS, architecture and C library as the build, as long as the directory holding it is writable (for the temporary directory).
+
 ## Binding at load time (Linux)
 
 On Linux, a model linked with the shared runtime is linked with `-Wl,-z,now`: all its symbols are bound when it is loaded, not at their first call. A runtime that lacks an entry point the model needs then fails at load time with a message, instead of stopping the process at the first parallel region. This applies to every library the model links, including those added with `-l`: a model that relies on lazy binding of a symbol that is not available fails to load.
