@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# The shared OpenMP runtime (libompruntime), for models compiled with
+# --parallel; libomp's sources are fetched at the llvm-project commit in
+# utils/clone-mlir.sh (see omp/CMakeLists.txt), no llvm-project needed.
+add_subdirectory(omp)
+
 # There is subdirectory python for om_pyrt or not is the same
 add_subdirectory(python)
 
@@ -46,6 +51,7 @@ set_target_properties(OMDebugRuntime
 
 add_onnx_mlir_library(OMExecutionSession
   ExecutionSession.cpp
+  OMOMPRuntimeLoader.c
 
   EXCLUDE_FROM_OM_LIBS
 
@@ -67,5 +73,5 @@ if(WIN32)
     LLVMSupport
   )
 else()
-  target_link_libraries(OMExecutionSession PRIVATE dl)
+  target_link_libraries(OMExecutionSession PRIVATE dl pthread)
 endif()

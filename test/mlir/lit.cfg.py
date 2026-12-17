@@ -73,20 +73,17 @@ llvm_config.add_tool_substitutions(tools, tool_dirs)
 # %onnx-mlir-home expands to the parent of the tools dir (i.e. the Debug/ or
 # Release/ prefix under build/).  build-run-onnx-lib.sh expects ONNX_MLIR_HOME
 # to point there so it can locate bin/, lib/, and the source tree.
-config.substitutions.append(
-    ("%onnx-mlir-home", os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir)))
-)
+onnx_mlir_home = os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir))
+config.substitutions.append(("%onnx-mlir-home", onnx_mlir_home))
 
-# The OpenMP runtime library is built only when LLVM was built with OpenMP
-# (OMP_SUPPORTED); without it, --parallel generates no OpenMP code.
-if os.path.exists(
-    os.path.join(
-        os.path.dirname(os.path.normpath(config.onnx_mlir_tools_dir)),
-        "lib",
-        "libompruntime.a",
-    )
-):
-    config.available_features.add("openmp")
+# Features that depend on optional build products in lib/:
+#   openmp: the OpenMP runtime, built only with ONNX_MLIR_ENABLE_OPENMP
+#     (OMP_SUPPORTED, on by default on Linux and macOS).
+#   jni: the JNI runtime that --EmitJNI needs (ONNX_MLIR_ENABLE_JNI, with Java
+#     found).
+for feature, lib in (("openmp", "libompruntime.a"), ("jni", "javaruntime.jar")):
+    if os.path.exists(os.path.join(onnx_mlir_home, "lib", lib)):
+        config.available_features.add(feature)
 
 # This is based on the same code in llvm and it is meant to determine what
 # the supported targets for llvm & friends are - this allow us to filter test

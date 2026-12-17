@@ -71,6 +71,19 @@ DRIVER_NAME=$ONNX_MLIR/utils/RunONNXLib.cpp
 DEBUG_SRCS="$ONNX_MLIR/src/Runtime/OMTensorHelper.cpp \
             $ONNX_MLIR/src/Runtime/OMTensorListHelper.cpp"
 
+# Models compiled with --parallel link the shared OpenMP runtime
+# (libompruntime.so, .dylib on macOS) by default. The dynamic driver loads it
+# before the model (OMOMPRuntimeLoader). The static driver links it directly,
+# so that the binary's rpath finds it (on Linux, the binary's RUNPATH does not
+# apply to the model's own dependencies).
+OMP_RT_SRCS="$ONNX_MLIR/src/Runtime/OMOMPRuntimeLoader.c"
+OMP_RT_LINK=""
+if [ -e $ONNX_MLIR_LIB/libompruntime.so ] ; then
+  OMP_RT_LINK="-Wl,--no-as-needed -lompruntime -Wl,--as-needed"
+elif [ -e $ONNX_MLIR_LIB/libompruntime.dylib ] ; then
+  OMP_RT_LINK="-lompruntime"
+fi
+
 # Include paths:
 #   $ONNX_MLIR/include  — public headers (OnnxMlirRuntime.h, onnx-mlir/Runtime/*)
 #   $ONNX_MLIR          — src-relative headers (src/Runtime/*.hpp, src/Support/*.h)
@@ -80,7 +93,7 @@ if [ "$STATIC_FLAG" -eq 0 ] ; then
   # Dynamic case: no model object; link libcruntime.a to supply the C runtime
   # symbols (omTensorCreateWithOwnership, omTensorListCreate, etc.) that
   # OMDebugRuntime calls.
-  g++ -g $DRIVER_NAME $DEBUG_SRCS -o $RUN_BIN -std=c++17 \
+  g++ -g $DRIVER_NAME $DEBUG_SRCS -x c++ $OMP_RT_SRCS -o $RUN_BIN -std=c++17 \
     -D LOAD_MODEL_STATICALLY=0 \
     $INCLUDES \
     -L $ONNX_MLIR_LIB -Wl,-rpath,$ONNX_MLIR_LIB \
@@ -97,7 +110,7 @@ else
     $INCLUDES \
     -L $ONNX_MLIR_LIB -Wl,-rpath,$ONNX_MLIR_LIB \
     -lOMSmallFPConversion \
-    -lpthread -ldl "$MODEL_ABS" &&
+    -lpthread -ldl "$MODEL_ABS" $OMP_RT_LINK &&
   if [ $(uname -s) = Darwin ] ; then
     # The model's install name is typically just its basename (e.g. "model.so").
     # Rewrite it to the absolute path so dyld can locate it from any directory.

@@ -10,10 +10,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.List;
 import java.util.logging.Logger;
 
 /**
@@ -119,13 +121,17 @@ public class OMModel {
 	    // where the jar file resides.
 	    Path tmpDir = Files.createTempDirectory(jarDir, "native_");
 
-            // Open jar file to load all .so libs inside. The .so is loaded
-            // by OS so it must be extracted to the file system.
+            // Open jar file to extract all .so libs inside. The .so is loaded
+            // by OS so it must be extracted to the file system. Extract all
+            // of them before loading any: the model may depend on another one
+            // (libompruntime).
             JarFile jf = new JarFile(jar.toFile());
+	    List<Path> libs = new ArrayList<Path>();
+	    Path loader = null;
 	    for (Enumeration<JarEntry> e = jf.entries(); e.hasMoreElements(); ) {
 		String libFile = e.nextElement().getName();
 
-		if (libFile.endsWith(".so")) {
+		if (libFile.endsWith(".so") || libFile.endsWith(".dylib")) {
 		    try {
 			Path lib = Paths.get(tmpDir.toString(), libFile);
 			Path libDir = lib.getParent();
@@ -140,15 +146,34 @@ public class OMModel {
 			Files.setPosixFilePermissions(lib,
 			      PosixFilePermissions.fromString("rwx------"));
 
-			// Load the temporary .so copy
-			System.load(lib.toString());
-			logger.finer(lib.toString() + " loaded");
-
+			String name = lib.getFileName().toString();
+			if (name.startsWith("libompruntimeloader."))
+			    loader = lib;
+			else if (!name.startsWith("libompruntime."))
+			    libs.add(lib);
 		    } catch (IOException e2) {
 			logger.severe(e2.getMessage());
 		    }
 		} // if
             } // for
+
+	    // A model linked with the shared OpenMP runtime needs libompruntime,
+	    // which the jar carries with a small loader library. The loader keeps
+	    // a copy already in the process (loaded for another model, maybe from
+	    // another jar), or else loads the one extracted here. Then the model
+	    // binds to that copy: one OpenMP runtime for all models (see
+	    // jniompruntime.c for why this needs a native loader).
+	    if (loader != null) {
+		System.load(loader.toString());
+		int rc = load_omp_runtime(tmpDir.toString());
+		logger.finer("load_omp_runtime(" + tmpDir + ") returned " + rc);
+	    }
+
+	    // Load the temporary .so copies (the model).
+	    for (Path lib : libs) {
+		System.load(lib.toString());
+		logger.finer(lib.toString() + " loaded");
+	    }
 
 	    // POSIX can unlink the .so once they have been loaded so
 	    // remove ./native and all subdirectories. Note it's important
@@ -167,6 +192,8 @@ public class OMModel {
         }
     }
 
+    // In libompruntimeloader (jniompruntime.c), not in the model.
+    private static native int load_omp_runtime(String dir);
     private static native OMTensorList main_graph_jni(OMTensorList list);
     private static native String[] query_entry_points();
     private static native String input_signature_jni(String entry_point);
