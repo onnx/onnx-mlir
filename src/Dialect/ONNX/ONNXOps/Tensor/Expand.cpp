@@ -4,7 +4,7 @@
 
 //===------------------ Expand.cpp - ONNX Operations ----------------------===//
 //
-// Copyright 2019-2022 The IBM Research Authors.
+// Copyright 2019-2026 The IBM Research Authors.
 //
 // =============================================================================
 //
@@ -35,10 +35,16 @@ LogicalResult ONNXExpandOpShapeHelper::computeShape() {
 
   Operation *shapeDefOp = shape.getDefiningOp();
   ShapedType shapeType = mlir::dyn_cast_or_null<ShapedType>(shape.getType());
-  if (!shapeType)
+  if (!shapeType || !shapeType.hasRank()) {
+    if (isInDimAnalysisMode())
+      return failure();
     return op->emitError("expected shape parameter to be defined");
-  if (ShapedType::isDynamic(shapeType.getShape()[0]))
+  }
+  if (shapeType.isDynamicDim(0)) {
+    if (isInDimAnalysisMode())
+      return failure();
     return op->emitError("expected size of shape parameter to be defined");
+  }
 
   if (ONNXShapeOp shapeOp = mlir::dyn_cast_or_null<ONNXShapeOp>(shapeDefOp)) {
     assert(mlir::isa<ShapedType>(shapeOp.getData().getType()) && "expected");
