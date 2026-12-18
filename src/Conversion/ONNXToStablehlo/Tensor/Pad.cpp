@@ -60,19 +60,27 @@ struct ONNXPadOpLoweringToStablehlo : public ConversionPattern {
     SmallVector<int64_t> edgePaddingHighVec(rank, 0);
     SmallVector<int64_t> interiorPaddingVec(rank, 0);
     // Get pads per axis of `data` via the shape helper, which accounts for
-    // `axes`; it fails when some axes are not known.
+    // `axes`; it fails when some axes are not known. Negative pads remove
+    // elements, which stablehlo.pad supports directly.
     ONNXPadOpShapeHelper shapeHelper(op, {});
     if (failed(shapeHelper.computeShape()))
       return rewriter.notifyMatchFailure(op, "Pad axes are not all known");
     for (int64_t i = 0; i < rank; ++i) {
       IndexExpr padBegin = shapeHelper.pads[i];
       IndexExpr padEnd = shapeHelper.pads[i + rank];
-      assert(padBegin.isLiteral() && padEnd.isLiteral() &&
-             "Pads must be known at compile time");
-      if (padBegin.getLiteral() < 0 || padEnd.getLiteral() < 0)
-        return failure();
-      edgePaddingLowVec[i] = padBegin.getLiteral();
-      edgePaddingHighVec[i] = padEnd.getLiteral();
+      if (!padBegin.isLiteral() || !padEnd.isLiteral())
+        return rewriter.notifyMatchFailure(
+            op, "Pads must be known at compile time");
+      int64_t low = padBegin.getLiteral(), high = padEnd.getLiteral();
+      // Lower a negative pad only on a static axis whose size stays
+      // non-negative. On a dynamic axis, nothing would check that at runtime.
+      if ((low < 0 || high < 0) &&
+          (inputType.isDynamicDim(i) ||
+              inputType.getDimSize(i) + low + high < 0))
+        return rewriter.notifyMatchFailure(
+            op, "Negative pads need a static axis with a non-negative size");
+      edgePaddingLowVec[i] = low;
+      edgePaddingHighVec[i] = high;
     }
 
     mlir::DenseI64ArrayAttr edgePaddingLow =
