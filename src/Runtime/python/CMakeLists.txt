@@ -124,10 +124,12 @@ if (SKBUILD)
     DESTINATION om_pyrt
     COMPONENT om_pyrt
   )
-  # Shared OpenMP runtime, loaded by PyRuntimeC before any model.
+  # Shared OpenMP runtime, loaded by PyRuntimeC before any model. In the
+  # package it sits next to PyRuntimeC, not in an onnx-mlir/ subdirectory:
+  # om_pyrt/libs is private already.
   if (OMP_SUPPORTED)
     install(FILES
-      ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_NAME}
+      ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_SUBDIR}/${OMP_SHARED_NAME}
       DESTINATION om_pyrt/libs
       COMPONENT om_pyrt
     )
@@ -148,7 +150,7 @@ add_custom_target(OMCreateOMPyRtPackage
 # Shared OpenMP runtime, loaded by PyRuntimeC before any model.
 if (OMP_SUPPORTED)
   add_custom_command(TARGET OMCreateOMPyRtPackage POST_BUILD
-    COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/${OMP_SHARED_NAME} ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs
+    COMMAND cp ${ONNX_MLIR_BIN_ROOT}/${CMAKE_BUILD_TYPE}/lib/${OMP_SHARED_SUBDIR}/${OMP_SHARED_NAME} ${CMAKE_CURRENT_BINARY_DIR}/om_pyrt/src/om_pyrt/libs
   )
 endif()
 
@@ -173,8 +175,10 @@ if (ONNX_MLIR_STANDALONE_DIR)
 	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/bin/opt ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/bin
 	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/libcruntime.a ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib
 	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/libompruntime.a ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib
-	# Both forms: models link the shared one by default (--omp-runtime).
-	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/${OMP_SHARED_NAME} ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib
+	# Both forms: models link the shared one by default (--omp-runtime). The
+	# compiler looks for it in lib/onnx-mlir, as in an install.
+	COMMAND mkdir -p ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib/${OMP_SHARED_SUBDIR}
+	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/${OMP_SHARED_SUBDIR}/${OMP_SHARED_NAME} ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib/${OMP_SHARED_SUBDIR}
 	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/libzdnn.a ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib
 	COMMAND cp ${ONNX_MLIR_STANDALONE_DIR}/lib/libRuntimeNNPA.a ${CMAKE_CURRENT_BINARY_DIR}/OMPyCompile/src/OMPyCompile/lib
      )

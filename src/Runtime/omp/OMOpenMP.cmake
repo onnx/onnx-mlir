@@ -34,8 +34,16 @@ set(OMP_SUPPORTED ${ONNX_MLIR_ENABLE_OPENMP})
 #   target_compile_definitions(<target> PRIVATE ${OMP_RUNTIME_NAME_DEFINITION})
 set(ONNX_MLIR_OMP_RUNTIME_NAME "libomp" CACHE STRING
   "Base name of the shared OpenMP runtime (default: libomp)")
+
+# Subdirectory of the library dir (build and install) that holds the shared
+# runtime: lib/onnx-mlir/libomp.so. Its name is libomp's own, so a private
+# directory keeps it from overwriting, or being picked up as, another
+# package's libomp.so in a shared prefix such as /usr/local/lib. The C and
+# C++ code gets it with the name, as OM_OMP_RUNTIME_SUBDIR.
+set(OMP_SHARED_SUBDIR onnx-mlir)
 set(OMP_RUNTIME_NAME_DEFINITION
-  OM_OMP_RUNTIME_BASE_NAME="${ONNX_MLIR_OMP_RUNTIME_NAME}")
+  OM_OMP_RUNTIME_BASE_NAME="${ONNX_MLIR_OMP_RUNTIME_NAME}"
+  OM_OMP_RUNTIME_SUBDIR="${OMP_SHARED_SUBDIR}")
 
 # File name of the shared runtime.
 set(OMP_SHARED_NAME ${ONNX_MLIR_OMP_RUNTIME_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX})

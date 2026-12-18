@@ -6,7 +6,7 @@ Models compiled with `--parallel` run their parallel loops with OpenMP. So do th
 
 ## Building it
 
-The runtime is built from llvm-project's libomp sources, at the commit in `utils/clone-mlir.sh`. It is built in two forms, both installed in `lib/`: `libompruntime.a`, a static form private to each model that embeds it, and `libomp.so` (`libomp.dylib` on macOS). It is built without OMPT, the tools interface. How LLVM itself was built (with or without its own OpenMP runtime) does not matter. The sources come from, in this order:
+The runtime is built from llvm-project's libomp sources, at the commit in `utils/clone-mlir.sh`. It is built in two forms: `lib/libompruntime.a`, a static form private to each model that embeds it, and `lib/onnx-mlir/libomp.so` (`.dylib` on macOS). The shared form is in its own `onnx-mlir/` subdirectory, in the build and install trees alike, because its name is libomp's own: installed into a shared prefix such as `/usr/local`, it does not overwrite another package's `libomp.so` in `lib/`, and `lib/` on `LD_LIBRARY_PATH` does not hand it to other programs. It is built without OMPT, the tools interface. How LLVM itself was built (with or without its own OpenMP runtime) does not matter. The sources come from, in this order:
 
 * `-DONNX_MLIR_LLVM_PROJECT_DIR=<llvm-project checkout>`, if set;
 * the llvm-project source tree that LLVM was built from (the usual full build);
@@ -34,14 +34,14 @@ If `libomp.so` is missing from the library directory at compile time (for exampl
 
 The model only names its dependency (soname `libomp.so`, or `@rpath/libomp.dylib` on macOS); it carries no path to it. The onnx-mlir runtimes load the runtime before the model, unless a library of that name is already loaded, and the model then binds to that copy:
 
-* **C++ `ExecutionSession`, PyRuntime and om_pyrt:** from the directory of the binary that contains `ExecutionSession` (for example `PyRuntimeC*.so` in `om_pyrt/libs`), then its `../lib`.
-* **`run-onnx-lib`** (`utils/build-run-onnx-lib.sh`): from the `lib/` next to its `bin/`.
+* **C++ `ExecutionSession`, PyRuntime and om_pyrt:** from the directory of the binary that contains `ExecutionSession` (om_pyrt's package has the runtime next to `PyRuntimeC*.so`, in `om_pyrt/libs`), then its `onnx-mlir/` subdirectory (for `PyRuntimeC` in the build or install `lib/`), then its `../lib/onnx-mlir` (for an executable in `bin/`).
+* **`run-onnx-lib`** (`utils/build-run-onnx-lib.sh`) and **`inspect-so`:** from the `lib/onnx-mlir` next to their `bin/`.
 * **Java (`--EmitJNI`):** the jar carries `libomp.so` and a small loader library; `OMModel` loads the runtime before the model, unless a copy is already loaded (by another model jar, for example).
 
 **Other programs** that link or `dlopen` a model directly (for example `g++ main.cpp ./model.so`, as in the [mnist example](mnist_example/README.md)) do not load the runtime first. For them, either:
 
 * compile the model with `--omp-runtime=static`, which makes it self-contained, as before; or
-* make `libomp.so` findable by the system loader: add onnx-mlir's `lib/` to `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), or link the program itself with `<onnx-mlir>/lib/libomp.so` and an rpath to that directory. A libomp installed by the system (for example the `libomp` package of RHEL, SLES or Fedora, whose library is `libomp.so`) also satisfies the model, if it is recent enough (see [Binding at load time](#binding-at-load-time-linux)).
+* make `libomp.so` findable by the system loader: add onnx-mlir's `lib/onnx-mlir` to `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), or link the program itself with `<onnx-mlir>/lib/onnx-mlir/libomp.so` and an rpath to that directory. A libomp installed by the system (for example the `libomp` package of RHEL, SLES or Fedora, whose library is `libomp.so`) also satisfies the model, if it is recent enough (see [Binding at load time](#binding-at-load-time-linux)).
 
 Otherwise loading the model fails with an error naming `libomp.so`.
 
@@ -64,7 +64,7 @@ libgomp, gcc's OpenMP runtime, is a different runtime that does not take part in
 
 **Which runtime is in use.** `OMP_DISPLAY_ENV=TRUE` (or `VERBOSE`, which adds the `KMP_*` settings) prints the OpenMP settings in effect when the runtime starts, and `KMP_VERSION=1` prints the build compiler and time of the libomp in use, which tells ours from another. For the file itself, on Linux: `LD_DEBUG=libs` when the process starts, or `grep omp /proc/<pid>/maps` while it runs.
 
-**Packaging.** A Python wheel repaired with `auditwheel repair` renames the libraries it bundles (to `libomp-<hash>.so`), which breaks both the models' dependency on `libomp.so` and its reuse: exclude it (`auditwheel repair --exclude libomp.so`) and ship it as plain package data. And a `lib/` with `libomp.so` on `LD_LIBRARY_PATH` gives our libomp to every program that wants one.
+**Packaging.** A Python wheel repaired with `auditwheel repair` renames the libraries it bundles (to `libomp-<hash>.so`), which breaks both the models' dependency on `libomp.so` and its reuse: exclude it (`auditwheel repair --exclude libomp.so`) and ship it as plain package data. And `lib/onnx-mlir` on `LD_LIBRARY_PATH` gives our libomp to every program started with that environment that wants one: set it for the program that runs the models only.
 
 ## How the runtime is found and loaded
 
@@ -73,9 +73,9 @@ libgomp, gcc's OpenMP runtime, is a different runtime that does not take part in
 **The onnx-mlir loader.** `src/Runtime/OMOMPRuntimeLoader.c` fills that gap. It provides one service, "make sure one `libomp.so` is loaded": if a library of that name is already in the process (found by name with `dlopen(..., RTLD_NOLOAD)`), whoever loaded it, it keeps it; otherwise it loads ours by path, with `RTLD_LOCAL | RTLD_NODELETE`, and never unloads it. `RTLD_LOCAL` keeps its symbols out of the process-wide scope: libomp also exports libgomp's `GOMP_*` entry points and the `omp_*` API, which would otherwise take over the OpenMP calls of code built for libgomp, such as PyTorch on Linux. The loader has two entry points:
 
 * `omLoadOMPRuntime(dir)`, when the caller knows the directory (Java);
-* `omLoadOMPRuntimeNextTo()`, which looks next to the binary the loader is built into, then in its `../lib`. It finds that binary with `dladdr` on its own code, made absolute with `realpath` (for the main executable, through its own path: `/proc/self/exe` on Linux, `_NSGetExecutablePath` on macOS). ExecutionSession and `run-onnx-lib` use it.
+* `omLoadOMPRuntimeNextTo()`, which looks next to the binary the loader is built into, then in its `onnx-mlir/` subdirectory, then in its `../lib/onnx-mlir`. It finds that binary with `dladdr` on its own code, made absolute with `realpath` (for the main executable, through its own path: `/proc/self/exe` on Linux, `_NSGetExecutablePath` on macOS). ExecutionSession, `run-onnx-lib` and `inspect-so` use it.
 
-The file is compiled into each user (the `OMExecutionSession` library, `run-onnx-lib`, and the Java loader library), not built as a shared library of its own: `dladdr` must report the binary that uses it (for example `PyRuntimeC*.so`), not the loader's own file.
+The file is compiled into each user (the `OMExecutionSession` library, `run-onnx-lib`, `inspect-so`, and the Java loader library), not built as a shared library of its own: `dladdr` must report the binary that uses it (for example `PyRuntimeC*.so`), not the loader's own file.
 
 **Java.** A model jar built with `--EmitJNI` carries, next to `libmodel.so`, the `libomp.so` of the onnx-mlir build that compiled it, and `libompruntimeloader.so`, the loader above with a JNI entry point. When `OMModel` is first used, it extracts the jar's libraries into a temporary directory next to the jar (the system loader can only load files), loads `libompruntimeloader`, calls it with that directory, then loads the model, whose dependency binds to the loaded runtime. The temporary files are deleted once loaded. The loader library is needed because Java alone cannot do it:
 

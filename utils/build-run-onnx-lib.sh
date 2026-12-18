@@ -73,19 +73,21 @@ DEBUG_SRCS="$ONNX_MLIR/src/Runtime/OMTensorHelper.cpp \
 
 # Models compiled with --parallel link the shared OpenMP runtime (libomp.so,
 # .dylib on macOS) by default. The dynamic driver loads it before the model
-# (OMOMPRuntimeLoader). The static driver links it directly, by full path, so
-# that the binary's rpath finds it (on Linux, the binary's RUNPATH does not
-# apply to the model's own dependencies). Its base name is the build's
+# (OMOMPRuntimeLoader), from lib/onnx-mlir. The static driver links it
+# directly, by full path, with an rpath to lib/onnx-mlir, so that the binary
+# finds it (on Linux, the binary's RUNPATH does not apply to the model's own
+# dependencies). Its base name is the build's
 # ONNX_MLIR_OMP_RUNTIME_NAME (libomp unless onnx-mlir was configured with
 # another one); set it in the environment to match such a build.
 OMP_RT_NAME=${ONNX_MLIR_OMP_RUNTIME_NAME:-libomp}
 OMP_RT_DEFS="-D OM_OMP_RUNTIME_BASE_NAME=\"$OMP_RT_NAME\""
 OMP_RT_SRCS="$ONNX_MLIR/src/Runtime/OMOMPRuntimeLoader.c"
+OMP_RT_DIR=$ONNX_MLIR_LIB/onnx-mlir
 OMP_RT_LINK=""
-if [ -e $ONNX_MLIR_LIB/$OMP_RT_NAME.so ] ; then
-  OMP_RT_LINK="-Wl,--no-as-needed $ONNX_MLIR_LIB/$OMP_RT_NAME.so -Wl,--as-needed"
-elif [ -e $ONNX_MLIR_LIB/$OMP_RT_NAME.dylib ] ; then
-  OMP_RT_LINK="$ONNX_MLIR_LIB/$OMP_RT_NAME.dylib"
+if [ -e $OMP_RT_DIR/$OMP_RT_NAME.so ] ; then
+  OMP_RT_LINK="-Wl,--no-as-needed $OMP_RT_DIR/$OMP_RT_NAME.so -Wl,--as-needed -Wl,-rpath,$OMP_RT_DIR"
+elif [ -e $OMP_RT_DIR/$OMP_RT_NAME.dylib ] ; then
+  OMP_RT_LINK="$OMP_RT_DIR/$OMP_RT_NAME.dylib -Wl,-rpath,$OMP_RT_DIR"
 fi
 
 # Include paths:

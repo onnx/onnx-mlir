@@ -453,16 +453,17 @@ static int genJniObject(const mlir::OwningOpRef<ModuleOp> &module,
   return rc != 0 ? CompilerFailureInGenJniObj : CompilerSuccess;
 }
 
-// Path of the shared OpenMP runtime (libomp.so/.dylib, OM_OMP_RUNTIME_NAME)
-// that a model links, or "" for the static form: with --omp-runtime=static,
-// or when the shared runtime is not in the library directory (e.g. a package
-// that ships only libompruntime.a), with a warning.
+// Path of the shared OpenMP runtime (libomp.so/.dylib, OM_OMP_RUNTIME_NAME,
+// in the library directory's OM_OMP_RUNTIME_SUBDIR) that a model links, or ""
+// for the static form: with --omp-runtime=static, or when the shared runtime
+// is not there (e.g. a package that ships only libompruntime.a), with a
+// warning.
 static std::string sharedOMPRuntimePath() {
   if (ompRuntime != OMPRuntimeShared)
     return "";
   static const std::string path = [] {
     llvm::SmallString<256> lib(getLibraryPath());
-    llvm::sys::path::append(lib, OM_OMP_RUNTIME_NAME);
+    llvm::sys::path::append(lib, OM_OMP_RUNTIME_SUBDIR, OM_OMP_RUNTIME_NAME);
     if (llvm::sys::fs::exists(lib))
       return lib.str().str();
     llvm::errs() << "warning: " << lib
@@ -485,8 +486,8 @@ static bool modelNeedsSharedOMPRuntime() {
 // Link argument for the OpenMP runtime, needed by models compiled with
 // --parallel and by zDNNx with ZDNNX_WITH_OMP (OM_OMP_RUNTIME_LIB_TOKEN in the
 // compiler config's libraries). Both forms are in the library directory, the
-// shared libomp.so/.dylib and libompruntime.a; --omp-runtime selects which one
-// the model uses. May add to sharedLibOpts.
+// shared onnx-mlir/libomp.so/.dylib and libompruntime.a; --omp-runtime selects
+// which one the model uses. May add to sharedLibOpts.
 static std::string ompRuntimeLinkArg(std::vector<std::string> &sharedLibOpts) {
   std::string sharedPath = sharedOMPRuntimePath();
   if (!sharedPath.empty()) {
@@ -646,11 +647,16 @@ static int genJniJar(const mlir::OwningOpRef<ModuleOp> &module,
     // --parallel, or for zDNNx with ZDNNX_WITH_OMP): the jar carries it, with
     // the small JNI library that OMModel.java uses to load it before the
     // model (unless a copy is already loaded, e.g. for another model).
+    // Both go at the top of the jar, where OMModel.java extracts them.
     if (modelNeedsSharedOMPRuntime()) {
-      for (const char *lib : {OM_OMP_RUNTIME_BASE_NAME, "libompruntimeloader"})
-        jar.appendStr("-C")
-            .appendStr(getLibraryPath())
-            .appendStr(std::string(lib) + OM_SHARED_LIB_EXT);
+      llvm::SmallString<256> ompDir(getLibraryPath());
+      llvm::sys::path::append(ompDir, OM_OMP_RUNTIME_SUBDIR);
+      jar.appendStr("-C")
+          .appendStr(ompDir.str().str())
+          .appendStr(OM_OMP_RUNTIME_NAME);
+      jar.appendStr("-C")
+          .appendStr(getLibraryPath())
+          .appendStr(std::string("libompruntimeloader") + OM_SHARED_LIB_EXT);
     }
 #endif
     rc = jar.exec();

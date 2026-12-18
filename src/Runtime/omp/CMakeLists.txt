@@ -2,10 +2,10 @@
 
 # The OpenMP runtime used by models compiled with --parallel and by zDNNx
 # with ZDNNX_WITH_OMP: LLVM's libomp, built from llvm-project's sources at the
-# commit in utils/clone-mlir.sh. Built in two forms, both in the library dir:
-#   libompruntime.a: embedded, hidden, in models compiled with
+# commit in utils/clone-mlir.sh. Built in two forms:
+#   lib/libompruntime.a: embedded, hidden, in models compiled with
 #     --omp-runtime=static. Its own name: it is private to each model.
-#   libomp.so (.dylib on macOS; ONNX_MLIR_OMP_RUNTIME_NAME, see
+#   lib/onnx-mlir/libomp.so (.dylib on macOS; ONNX_MLIR_OMP_RUNTIME_NAME, see
 #     OMOpenMP.cmake): linked by models compiled with --omp-runtime=shared,
 #     and loaded by the runtimes before the models, so that all models in a
 #     process share one OpenMP runtime (one thread pool, one place list).
@@ -138,9 +138,17 @@ if (APPLE)
     " '-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-unexported_symbol,__Z*'")
 endif()
 add_libomp_build(OMompShared shared "${OMP_SHARED_ARGS}")
+# The shared one goes in its own subdirectory, lib/onnx-mlir (OMP_SHARED_SUBDIR,
+# see OMOpenMP.cmake), in the build and install trees alike, so that it does
+# not overwrite another package's libomp.so in a shared prefix. The rm drops
+# the copy that earlier builds put in lib/ itself.
+set(OMP_SHARED_DIR ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_SUBDIR})
 set(OMP_COPY_COMMANDS
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${OMP_SHARED_DIR}
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${OMP_SHARED_LIB} ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_NAME})
+          ${OMP_SHARED_LIB} ${OMP_SHARED_DIR}/${OMP_SHARED_NAME}
+  COMMAND ${CMAKE_COMMAND} -E rm -f
+          ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_NAME})
 set(OMP_DEPENDS OMompShared)
 set(OMP_BYPRODUCTS ${OMP_SHARED_LIB})
 
@@ -160,6 +168,7 @@ add_custom_target(ompruntime
   DEPENDS ${OMP_DEPENDS}
   BYPRODUCTS ${OMP_BYPRODUCTS}
   )
-install(FILES ${ONNX_MLIR_LIBRARY_PATH}/${OMP_SHARED_NAME} DESTINATION lib)
+install(FILES ${OMP_SHARED_DIR}/${OMP_SHARED_NAME}
+  DESTINATION lib/${OMP_SHARED_SUBDIR})
 
 message(STATUS "OpenMP support           : ON (libomp from ${OMP_SOURCE_NOTE})")

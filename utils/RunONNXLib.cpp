@@ -182,7 +182,7 @@ void usage(const char *name) {
 void loadDLL(const string &name, const string &epName) {
   cout << "Load model file " << name << " with entry point " << epName << endl;
   // Models compiled with --parallel need the shared OpenMP runtime: load it
-  // first, from the lib/ dir next to this binary's bin/ dir.
+  // first, from lib/onnx-mlir next to this binary's bin/ dir.
   omLoadOMPRuntimeNextTo();
   void *handle = dlopen(name.c_str(), RTLD_LAZY);
   if (!handle) {

@@ -93,10 +93,11 @@ static void *loadFrom(const char *dir) {
   return dlopen(path, RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
 }
 
-// Steps 1 and 2, with up to two directories (either may be NULL). Returns 0
-// if a copy is loaded, else 1, which is not an error: a model that needs the
-// runtime then fails in its own dlopen, with a message naming libomp.so.
-static int load(const char *dir1, const char *dir2) {
+// Steps 1 and 2, with up to three directories, tried in order (any may be
+// NULL). Returns 0 if a copy is loaded, else 1, which is not an error: a model
+// that needs the runtime then fails in its own dlopen, with a message naming
+// libomp.so.
+static int load(const char *dir1, const char *dir2, const char *dir3) {
   pthread_mutex_lock(&loadMutex);
   if (!loadedHandle)
     loadedHandle = findLoaded();
@@ -104,13 +105,15 @@ static int load(const char *dir1, const char *dir2) {
     loadedHandle = loadFrom(dir1);
   if (!loadedHandle)
     loadedHandle = loadFrom(dir2);
+  if (!loadedHandle)
+    loadedHandle = loadFrom(dir3);
   int rc = loadedHandle ? 0 : 1;
   pthread_mutex_unlock(&loadMutex);
   return rc;
 }
 
 // For OMModel.java (via jniompruntime.c): dir is where it extracted the jar.
-int omLoadOMPRuntime(const char *dir) { return load(dir, NULL); }
+int omLoadOMPRuntime(const char *dir) { return load(dir, NULL, NULL); }
 
 // Absolute path of the running executable into path (PATH_MAX); 0 if unknown.
 static int executablePath(char *path) {
@@ -127,11 +130,14 @@ static int executablePath(char *path) {
 #endif
 }
 
-// For ExecutionSession and RunONNXLib: looks in the directory of the binary
-// this file is built into (e.g. PyRuntimeC*.so), found with dladdr on our own
-// code, then in its ../lib (for an executable in bin/). realpath makes it
-// absolute. For the main executable, dli_fname is argv[0], which may be a bare
-// name or a stale relative path, so its own path is used instead.
+// For ExecutionSession, RunONNXLib and inspect-so: looks in the directory of
+// the binary this file is built into (e.g. PyRuntimeC*.so), found with dladdr
+// on our own code, as om_pyrt's package has it (om_pyrt/libs); then in its
+// onnx-mlir/ subdirectory, as the build and install lib/ have it (for
+// PyRuntimeC in lib/); then in its ../lib/onnx-mlir (for an executable in
+// bin/). realpath makes it absolute. For the main executable, dli_fname is
+// argv[0], which may be a bare name or a stale relative path, so its own path
+// is used instead.
 int omLoadOMPRuntimeNextTo(void) {
   // Once a copy is loaded, skip the path work below.
   pthread_mutex_lock(&loadMutex);
@@ -140,7 +146,7 @@ int omLoadOMPRuntimeNextTo(void) {
   if (loaded)
     return 0;
 
-  char file[PATH_MAX], libDir[PATH_MAX];
+  char file[PATH_MAX], subDir[PATH_MAX], libDir[PATH_MAX];
   Dl_info info;
   int found = dladdr((const void *)&omLoadOMPRuntimeNextTo, &info) &&
               info.dli_fname && strchr(info.dli_fname, '/') &&
@@ -149,13 +155,16 @@ int omLoadOMPRuntimeNextTo(void) {
     found = executablePath(file);
   char *slash = found ? strrchr(file, '/') : NULL;
   if (!slash)
-    return load(NULL, NULL);
+    return load(NULL, NULL, NULL);
   // Strip the file name, keep its directory.
   *slash = '\0';
-  if (snprintf(libDir, sizeof(libDir), "%s/../lib", file) >=
-      (int)sizeof(libDir))
+  if (snprintf(subDir, sizeof(subDir), "%s/" OM_OMP_RUNTIME_SUBDIR, file) >=
+      (int)sizeof(subDir))
+    subDir[0] = '\0';
+  if (snprintf(libDir, sizeof(libDir), "%s/../lib/" OM_OMP_RUNTIME_SUBDIR,
+          file) >= (int)sizeof(libDir))
     libDir[0] = '\0';
-  return load(file, libDir);
+  return load(file, subDir, libDir);
 }
 
 #else // Other systems: models embed the static runtime (--omp-runtime).

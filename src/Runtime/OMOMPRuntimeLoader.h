@@ -34,6 +34,14 @@
 #endif
 #define OM_OMP_RUNTIME_NAME OM_OMP_RUNTIME_BASE_NAME OM_SHARED_LIB_EXT
 
+/* Subdirectory of onnx-mlir's library dir (build and install) that holds the
+ * shared runtime: lib/onnx-mlir/libomp.so, kept apart so that it does not
+ * overwrite another package's libomp.so in a shared prefix. CMake sets it
+ * from OMP_SHARED_SUBDIR (src/Runtime/omp/OMOpenMP.cmake). */
+#ifndef OM_OMP_RUNTIME_SUBDIR
+#define OM_OMP_RUNTIME_SUBDIR "onnx-mlir"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,10 +61,13 @@ extern "C" {
  */
 int omLoadOMPRuntime(const char *dir);
 
-/* Same as omLoadOMPRuntime, with `dir` the directory of the binary (shared
- * library or executable) this loader is built into, then its ../lib
- * directory: for ExecutionSession, the copy installed next to PyRuntimeC
- * (om_pyrt/libs, build or install lib/).
+/* Same as omLoadOMPRuntime, looking in turn, with `dir` the directory of the
+ * binary (shared library or executable) this loader is built into:
+ *   `dir`, for om_pyrt, whose package has the runtime next to PyRuntimeC
+ *     (om_pyrt/libs);
+ *   `dir`/onnx-mlir, for a binary in the build or install lib/ (PyRuntimeC);
+ *   `dir`/../lib/onnx-mlir, for an executable in bin/ (run-onnx-lib,
+ *     inspect-so).
  */
 int omLoadOMPRuntimeNextTo(void);
 
