@@ -32,6 +32,7 @@
 #endif
 
 #include "ExecutionSession.hpp"
+#include "OMOMPRuntimeLoader.h"
 #include "OMTensorListHelper.hpp"
 #include "src/Runtime/OMTensorHelper.hpp"
 
@@ -134,6 +135,13 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
     throw ExecutionSessionException(
         "Cannot open library: '" + sharedLibPath + "'.");
 #else
+  // Before the model, load the shared OpenMP runtime that models compiled
+  // with --parallel link by default, so that all models in the process share
+  // one copy (see OMOMPRuntimeLoader.c). Done for every model, since whether
+  // the model needs it is only known once the model is loaded; none found is
+  // not an error.
+  omLoadOMPRuntimeNextTo();
+
   // ToFix: copy the lock related code from llvm/lib/Support/DynamicLibrary.cpp.
   //
   // Use RTLD_LOCAL, not RTLD_GLOBAL. Every compiled model .so statically embeds
@@ -149,9 +157,13 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
   // that use case does not apply here -- all entry-point resolution uses
   // explicit dlsym(handle, ...) against each model's own handle.
   _sharedLibraryHandle = dlopen(sharedLibPath.c_str(), RTLD_LAZY | RTLD_LOCAL);
-  if (!_sharedLibraryHandle)
-    throw ExecutionSessionException(
-        "Cannot open library: '" + sharedLibPath + "'.");
+  if (!_sharedLibraryHandle) {
+    // dlerror says why, e.g. a missing libomp.so.
+    const char *reason = dlerror();
+    throw ExecutionSessionException("Cannot open library: '" + sharedLibPath +
+                                    "': " + (reason ? reason : "unknown") +
+                                    ".");
+  }
 #endif
 
   std::string queryEntryPointsNameWithTag = _queryEntryPointsName + lowDashTag;
