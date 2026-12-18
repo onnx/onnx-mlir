@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "omp_ops.h"
 #include "zdnnx.h"
 #include "zdnnx_private.h"
 
@@ -355,6 +356,9 @@ void zdnnx_init() {
   const char *s = getenv("OM_STATUS_MESSAGES_ENABLED");
   if (s)
     zdnnx_status_message_enabled = atoi(s);
+#ifdef ZDNNX_WITH_OMP
+  zdnnx_init_placement();
+#endif
 }
 
 // -----------------------------------------------------------------------------

@@ -202,3 +202,45 @@ module attributes {"onnx-mlir.accels" = ["Pseudo-0x10001", "NNPA-0x10000"]} {
 // CHECK-NEXT:   {{.*}} = llvm.call @omTensorListGetOmtArray(%arg0) : (!llvm.ptr) -> !llvm.ptr
 }
 
+
+// -----
+
+// COM: Function names are case-sensitive: call the C interface wrapper of the
+// COM: entry point function by its exact name.
+module {
+  func.func private @Main_Graph(%arg0: memref<10xf32>) -> memref<10xf32> {
+    return %arg0 : memref<10xf32>
+  }
+  "krnl.entry_point"() {func = @Main_Graph, numInputs = 1 : i32, numOutputs = 1 : i32, signature = "[in_sig]\00@[out_sig]\00"} : () -> ()
+// CHECK:      llvm.func @_mlir_ciface_Main_Graph(
+// CHECK:      llvm.func @run_main_graph({{.*}}: !llvm.ptr) -> !llvm.ptr {
+// CHECK:        llvm.call @_mlir_ciface_Main_Graph(
+}
+
+// -----
+
+// COM: Do not call another function whose name differs only in case.
+module {
+  func.func private @foo(%arg0: memref<10xf32>) -> memref<10xf32> {
+    return %arg0 : memref<10xf32>
+  }
+  func.func private @Foo(%arg0: memref<10xf32>) -> memref<10xf32> {
+    return %arg0 : memref<10xf32>
+  }
+  "krnl.entry_point"() {func = @Foo, numInputs = 1 : i32, numOutputs = 1 : i32, signature = "[in_sig]\00@[out_sig]\00"} : () -> ()
+// CHECK:      llvm.func @run_main_graph({{.*}}: !llvm.ptr) -> !llvm.ptr {
+// CHECK-NOT:    llvm.call @_mlir_ciface_foo(
+// CHECK:        llvm.call @_mlir_ciface_Foo(
+}
+
+// -----
+
+// COM: The symbol postfix is appended to the entry point function name.
+module attributes {"onnx-mlir.symbol-postfix" = "tag"} {
+  func.func private @Main_Graph(%arg0: memref<10xf32>) -> memref<10xf32> {
+    return %arg0 : memref<10xf32>
+  }
+  "krnl.entry_point"() {func = @Main_Graph, numInputs = 1 : i32, numOutputs = 1 : i32, signature = "[in_sig]\00@[out_sig]\00"} : () -> ()
+// CHECK:      llvm.func @run_main_graph_tag({{.*}}: !llvm.ptr) -> !llvm.ptr {
+// CHECK:        llvm.call @_mlir_ciface_Main_Graph_tag(
+}

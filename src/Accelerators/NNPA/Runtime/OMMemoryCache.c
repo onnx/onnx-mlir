@@ -11,15 +11,18 @@
 // Reuse cache for the per-inference temporary buffers of a compiled model.
 //
 // How buffers are managed, from request to release (terms in "Vocabulary"):
-// 1. OMCacheAlloc(size): a size from 128 KB to OM_MEMORY_CACHE_LARGE (default
-//    256 MB) is served from the cache: it is rounded up to a bin (step 2).
-//    Other sizes, and all sizes when the cache is off, get an uncached buffer
-//    (plain malloc below 1 MB), freed with free(). In both cases, on Linux, a
-//    buffer of 1 MB or more is 1 MB-aligned and advised for huge pages.
+// 1. OMCacheAlloc(size), or OMCacheAllocLocal(size, locality): a size from
+//    128 KB to OM_MEMORY_CACHE_LARGE (default 256 MB) is served from the
+//    cache: it is rounded up to a bin (step 2). Other sizes, and all sizes
+//    when the cache is off, get an uncached buffer (plain malloc below 1 MB),
+//    freed with free(). In both cases, on Linux, a buffer of 1 MB or more is
+//    1 MB-aligned and advised for huge pages.
 // 2. Hit or miss: the bin's most recently freed available buffer is handed
-//    out (hit); without one, a new buffer is allocated outside the mutex
-//    (miss). Epoch policy: a stale buffer is not handed out; it and the older
-//    ones of its bin are returned to the system, and the request misses.
+//    out (hit), preferring one handed out last with the same locality when
+//    the request has one (see "locality"); without one, a new buffer is
+//    allocated outside the mutex (miss). Epoch policy: a stale buffer is not
+//    handed out; it and the older ones of its bin are returned to the system,
+//    and the request misses.
 // 3. OMCacheFree / OMCacheFreeSized: a buffer that was not served from the
 //    cache goes to free(); OMCacheFreeSized, given the size, does so without
 //    taking the mutex. A cache buffer goes back on its bin's available list,
@@ -136,6 +139,12 @@ extern "C" {
 #define CACHE_USE_HUGE_PAGES 0
 #endif
 #define CACHE_MAX_BINS 256
+// Available buffers of a bin looked at for one of the requested locality, most
+// recently freed first; without a match, the most recently freed one is used.
+// Not tuned: a bin usually holds about one available buffer per place, so 32
+// covers the whole bin up to 32 places, and only bounds the scan, which runs
+// under the cache mutex, when a bin holds more.
+#define CACHE_LOCALITY_SCAN 32
 // Registry buckets (fixed, never resized): 1024, i.e. 8 KB of bucket heads.
 #define CACHE_REGISTRY_LOG2 10
 #define CACHE_REGISTRY_BUCKETS (1 << CACHE_REGISTRY_LOG2)
@@ -188,6 +197,15 @@ extern "C" {
 //   the release work is the same, only earlier. Decided again at the end of
 //   each epoch that uses the bin (unless a later epoch has started
 //   meanwhile), so a bin switches back when its pattern changes.
+// - locality: an int that the caller of OMCacheAllocLocal or
+//   OMCacheTryAllocLocal gives to name where the buffer will be used, such as
+//   a chip or an OpenMP place, or -1 for none (OMCacheAlloc, OMCacheTryAlloc).
+//   It is stored in the descriptor when the buffer is handed out. A request
+//   with a locality prefers, among the first CACHE_LOCALITY_SCAN available
+//   buffers of its bin, one handed out last with the same locality, whose
+//   data is likely still in the caches of that chip: handing a buffer from
+//   one chip to another moves its cache lines across chips. A request
+//   without a locality takes the most recently freed buffer.
 // - registry: hash maps a buffer to its descriptor.
 // - orphan descriptor: a registry entry whose buffer was released behind the
 //   cache's back, with plain free() instead of OMCacheFree: a caller bug,
@@ -224,6 +242,9 @@ typedef struct OMCacheBufferDesc {
   struct OMCacheBufferDesc *availablePrev, *availableNext;
   // Age stamp: value of cache.freeClock when the buffer was last freed.
   uint64_t freedAt;
+  // Locality given when the buffer was last handed out, -1 for none (see
+  // "Locality").
+  int locality;
   // Next descriptor in the same registry bucket (hash collision chain).
   struct OMCacheBufferDesc *bucketNext;
   size_t requestSize; // Size asked for by the current user (statistics).
@@ -775,10 +796,10 @@ static void warnMisuseOnce(const char *what) {
 }
 
 // Fill desc for a new in-use buffer of bin binIndex, handed out for a request
-// of requestSize bytes, and map buffer to it. Called with the mutex held;
-// releases it and returns buffer.
-static void *mapNewBufferAndUnlock(
-    OMCacheBufferDesc *desc, void *buffer, int binIndex, size_t requestSize) {
+// of requestSize bytes with the given locality, and map buffer to it. Called
+// with the mutex held; releases it and returns buffer.
+static void *mapNewBufferAndUnlock(OMCacheBufferDesc *desc, void *buffer,
+    int binIndex, size_t requestSize, int locality) {
   size_t size = cache.bins[binIndex].bufferSize;
   // Never expected: this address is still mapped, so it has an orphan
   // descriptor (see the vocabulary). Release builds forget the orphan and
@@ -806,6 +827,7 @@ static void *mapNewBufferAndUnlock(
   desc->availablePrev = desc->availableNext = NULL;
   desc->freedAt = 0;
   desc->freedEpoch = 0;
+  desc->locality = locality;
   statCountHandOut(desc, requestSize);
   mapBufferToDesc(desc);
   cache.statRegisteredBytes += size;
@@ -820,7 +842,8 @@ static void *mapNewBufferAndUnlock(
 // already counted it as in use; on failure, undo that count and return NULL.
 // Memory is obtained before taking the mutex (see "One mutex"). A buffer is
 // never handed out unmapped.
-static void *createBufferOnMiss(int binIndex, size_t requestSize) {
+static void *createBufferOnMiss(
+    int binIndex, size_t requestSize, int locality) {
   size_t size = cache.bins[binIndex].bufferSize;
   void *buffer = allocWithTrimRetry(allocCachedBuffer, size);
   OMCacheBufferDesc *desc = buffer ? malloc(sizeof(OMCacheBufferDesc)) : NULL;
@@ -835,7 +858,7 @@ static void *createBufferOnMiss(int binIndex, size_t requestSize) {
     return NULL;
   }
   pthread_mutex_lock(&cacheMutex);
-  return mapNewBufferAndUnlock(desc, buffer, binIndex, requestSize);
+  return mapNewBufferAndUnlock(desc, buffer, binIndex, requestSize, locality);
 }
 
 //===----------------------------------------------------------------------===//
@@ -845,9 +868,10 @@ static void *createBufferOnMiss(int binIndex, size_t requestSize) {
 //===----------------------------------------------------------------------===//
 
 // Hand out the most recently freed available buffer of the request's bin (a
-// hit), or create a new buffer (a miss). Returns NULL only if memory is short
-// even after a trim. The caller checked hasBin(size).
-static void *tryAllocInCache(size_t size) {
+// hit), preferring one of the same locality if locality >= 0, or create a new
+// buffer (a miss). Returns NULL only if memory is short even after a trim. The
+// caller checked hasBin(size).
+static void *tryAllocInCache(size_t size, int locality) {
   int binIndex = binIndexFor(size);
   OMCacheBin *bin = &cache.bins[binIndex];
   pthread_mutex_lock(&cacheMutex);
@@ -861,8 +885,9 @@ static void *tryAllocInCache(size_t size) {
   // buffers behind it, and the request gets a fresh buffer.
   OMCacheBufferDesc *detached = NULL;
   OMCacheBufferDesc *head = bin->availableHead; // Most recently freed.
-  if (cache.policy == CACHE_POLICY_EPOCH && cache.epoch > 0 &&
-      bin->bufferSize >= CACHE_EPOCH_MIN_SIZE) {
+  int large = cache.policy == CACHE_POLICY_EPOCH && cache.epoch > 0 &&
+              bin->bufferSize >= CACHE_EPOCH_MIN_SIZE;
+  if (large) {
     // A request after a free of this bin in this epoch is a reuse, whether or
     // not that buffer was kept (see "eager release").
     if (bin->freesThisEpoch > 0)
@@ -871,10 +896,21 @@ static void *tryAllocInCache(size_t size) {
       bin->statStaleReleases += detachAllAvailableInBin(bin, &detached);
   }
   OMCacheBufferDesc *desc = bin->availableHead; // NULL if stale.
+  // Epoch policy: the buffers behind a fresh head may be stale, and the scan
+  // stops at the first one.
+  OMCacheBufferDesc *d = desc;
+  for (int i = 0; locality >= 0 && d && i < CACHE_LOCALITY_SCAN &&
+                  (!large || d->freedEpoch == cache.epoch);
+       ++i, d = d->availableNext)
+    if (d->locality == locality) {
+      desc = d;
+      break;
+    }
   if (desc) {
     // Hit: the buffer is still mapped, so it is handed out as is.
     removeFromAvailableList(desc);
     desc->inUse = 1;
+    desc->locality = locality;
     statCountHandOut(desc, size);
     bin->statHits++;
     // Not zeroed (see "Debugging and testing"). Read the buffer pointer while
@@ -889,7 +925,7 @@ static void *tryAllocInCache(size_t size) {
   // allocated without it (see createBufferOnMiss).
   pthread_mutex_unlock(&cacheMutex);
   returnDetachedToSystem(detached);
-  return createBufferOnMiss(binIndex, size);
+  return createBufferOnMiss(binIndex, size, locality);
 }
 
 // Make a cache buffer available again, then evict the oldest available buffers
@@ -955,19 +991,21 @@ static void freeInCache(void *buffer) {
 
 // Cached buffer for a size with a bin; NULL for any other size (the caller,
 // zdnnx, then uses its own allocator) or if memory is short.
-void *OMCacheTryAlloc(size_t size) {
+void *OMCacheTryAllocLocal(size_t size, int locality) {
   ensureInit();
   if (!hasBin(size)) // Cache disabled or outside of cache range.
     return NULL;
-  return tryAllocInCache(size);
+  return tryAllocInCache(size, locality);
 }
+
+void *OMCacheTryAlloc(size_t size) { return OMCacheTryAllocLocal(size, -1); }
 
 // The size decides the path, once: a size with a bin is served by the cache
 // (a hit, or a new cache buffer); any other size (too small, too large, or
 // cache off) gets an uncached buffer, the same memory as before the cache.
 // Either way, a failed allocation is retried once after a trim
 // (allocWithTrimRetry); NULL means memory is still short (or size 0).
-void *OMCacheAlloc(size_t size) {
+void *OMCacheAllocLocal(size_t size, int locality) {
   // Size 0: NULL, as OMCacheTryAlloc returns. Compiled code never accesses a
   // 0-byte buffer and frees NULL as a no-op; it also keeps allocWithTrimRetry
   // from mistaking a NULL malloc(0) for a failure.
@@ -975,9 +1013,11 @@ void *OMCacheAlloc(size_t size) {
     return NULL;
   ensureInit();
   if (hasBin(size)) // Cache enabled and inside of cache range.
-    return tryAllocInCache(size);
+    return tryAllocInCache(size, locality);
   return allocWithTrimRetry(allocUncachedBuffer, size);
 }
+
+void *OMCacheAlloc(size_t size) { return OMCacheAllocLocal(size, -1); }
 
 // Free a buffer from OMCacheAlloc, OMCacheTryAlloc, or plain malloc. NULL is
 // ignored.

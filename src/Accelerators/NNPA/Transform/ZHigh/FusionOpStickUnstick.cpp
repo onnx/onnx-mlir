@@ -101,21 +101,6 @@ void explanation(ONNXRMSLayerNormalizationOp mainOp, Operation *otherOp,
   mainOp.dump();
 }
 
-template <>
-void explanation(
-    ONNXLayoutTransformOp mainOp, Operation *otherOp, std::string message) {
-  if (otherOp) {
-    llvm::dbgs() << "LayoutTransform and " << otherOp->getName() << " fusion "
-                 << message << "\n  ";
-    mainOp.dump();
-    llvm::dbgs() << "  ";
-    otherOp->dump();
-  } else {
-    llvm::dbgs() << "LayoutTransform fusion " << message << "\n  ";
-    mainOp.dump();
-  }
-}
-
 // Reporting for stick/unstick fusion.
 template <typename OP>
 bool notifyFailure(OP mainOp, Operation *otherOp, std::string message) {
@@ -526,298 +511,6 @@ public:
 };
 
 //===----------------------------------------------------------------------===//
-// Patterns Layout Transform.
-
-bool doesTransposeLeaveInnermostInPlace(mlir::ArrayAttr &permute) {
-  int64_t rank = ArrayAttrSize(permute);
-  return ArrayAttrIntVal(permute, rank - 1) == rank - 1;
-}
-
-class PatternsForExtendedLayoutTransform
-    : public OpRewritePattern<ONNXLayoutTransformOp> {
-public:
-  DimAnalysis *dimAnalysis;
-
-  PatternsForExtendedLayoutTransform(
-      MLIRContext *context, DimAnalysis *dimAnalysis)
-      : OpRewritePattern<ONNXLayoutTransformOp>(context, 1),
-        dimAnalysis(dimAnalysis) {}
-
-  using OpRewritePattern<ONNXLayoutTransformOp>::OpRewritePattern;
-
-  bool locateReshapeSplit(ONNXReshapeOp reshapeSplit, int64_t &axis,
-      int64_t &factor, std::string &msg) const {
-    // Do we have a split?
-    Value inputVal = reshapeSplit.getData();
-    Value reshapedVal = reshapeSplit.getReshaped();
-    int64_t inputRank = getRank(inputVal.getType());
-    int64_t reshapedRank = getRank(reshapedVal.getType());
-    if (reshapedRank != inputRank + 1) {
-      msg = "Reshape expected to split one dim (ranks)";
-      return false;
-    }
-    // Look for the different shapes.
-    int64_t din = 0, dout = 0;
-    for (; din < inputRank; ++din, ++dout) {
-      if (dout >= reshapedRank) {
-        msg = "Reshape expected to split one dim (out of dout)";
-        return false;
-      }
-      if (dimAnalysis->sameDim(inputVal, din, reshapedVal, dout))
-        continue;
-      // Since we assume a split of one shape into two: speculatively set
-      // the split here.
-      if (axis != -1) {
-        msg = "Reshape expected to split one dim (second split)";
-        return false;
-      }
-      axis = din;
-      ++dout; // Skip the split axis
-    }
-    // Have a valid reshape split; find out the factor
-    if (din != inputRank || dout != inputRank + 1) {
-      msg = "Reshape expected to split one dim (end condition)";
-      return false;
-    }
-    factor = getShape(reshapedVal.getType(), axis + 1);
-    if (factor == ShapedType::kDynamic) {
-      msg = "Reshape expected to split one dim (const in 2nd place)";
-      return false;
-    }
-    if (axis == inputRank - 1 && factor % 64 != 0) {
-      msg = "Reshape of last dim supports only 0 mod 64 static shape";
-      return false;
-    }
-    return true;
-  }
-
-  bool locateReshapeMerge(
-      ONNXReshapeOp reshapeMerge, int64_t &axis, std::string &msg) const {
-    // Do we have a merge?
-    Value inputVal = reshapeMerge.getData();
-    Value reshapedVal = reshapeMerge.getReshaped();
-    int64_t inputRank = getRank(inputVal.getType());
-    int64_t reshapedRank = getRank(reshapedVal.getType());
-    if (reshapedRank != inputRank - 1) {
-      msg = "Reshape expected to merge two dim (ranks)";
-      return false;
-    }
-    // Detect which dimension is merged.
-    int64_t din = 0, dout = 0;
-    for (; dout < reshapedRank; ++dout, ++din) {
-      if (din >= inputRank) {
-        msg = "Reshape expected to merge one dim (out of din)";
-        return false;
-      }
-      if (dimAnalysis->sameDim(inputVal, din, reshapedVal, dout))
-        continue;
-      // Since we assume a split of one shape into two: speculatively set
-      // the split here.
-      if (axis != -1) {
-        msg = "Reshape expected to merge one dim (second merge)";
-        return false;
-      }
-      axis = din;
-      ++din; // Skip the merge axis
-    }
-    // Have a valid reshape split; find out the factor
-    if (din != reshapedRank + 1 || dout != reshapedRank) {
-      msg = "Reshape expected to merge one dim (end condition)";
-      return false;
-    }
-    return true;
-  }
-
-  // Will locate the pattern
-  // 1) LayoutTransform from zTensor to CPU
-  // 2) optional Reshape splitting one dim into two
-  // 3) optional Transpose (not moving the innermost dim)
-  // 4) optional Reshape merging 2 dim into one
-  // 5a) optional LayoutTransform from CPU to zTensor, or
-  // 5b) optional DLF16To32
-  //
-  // But to be worthwhile, the minimal number of operations is:
-  // a) a transpose (3), or
-  // b) one or more reshape (2, 4) feeding a LT or DLF (5a, 5b)
-  bool locatePattern(ONNXLayoutTransformOp layoutTransform,
-      int64_t &reshapeSplitAxis, int64_t &reshapeSplitFactor,
-      int64_t &reshapeMergeAxis, bool &hasDlf16To32,
-      std::optional<mlir::ArrayAttr> &transposePattern,
-      std::optional<mlir::StringAttr> &finalLayout, Value &resultVal) const {
-    // Parameters for op (if successful).
-    reshapeSplitAxis = reshapeMergeAxis = -1;
-    reshapeSplitFactor = 1;
-    hasDlf16To32 = false;
-
-    // First layout transform should target CPU.
-    auto originalTargetLayout = layoutTransform.getTargetLayout();
-    if (originalTargetLayout.has_value())
-      return notifyFailure(layoutTransform, nullptr,
-          "First layout should target CPU"); // No layout == CPU layout.
-    Value inputData = layoutTransform.getData();
-    if (!isZTensor(inputData.getType()))
-      return notifyFailure(layoutTransform, nullptr, "Expected zTensor input");
-    if (!supportedLayoutForCompilerGeneratedStickUnstick(
-            inputData, /*nhwc*/ false))
-      return notifyFailure(
-          layoutTransform, nullptr, "Compiler unsupported zTensor input");
-    if (getExtendedLayoutTransformInnerTile(inputData.getType()) == 0)
-      return notifyFailure(layoutTransform, nullptr,
-          "Compiler unsupported innermost dim (static, mod 64 or 32)");
-
-    // Look for a reshape split.
-    resultVal = layoutTransform.getOutput();
-    std::string msg;
-    Operation *reshapeSplitOp = usedOnlyByOpType<ONNXReshapeOp>(resultVal);
-    bool reshapeMayBeMerge = false;
-    if (reshapeSplitOp) {
-      ONNXReshapeOp reshapeSplit = mlir::cast<ONNXReshapeOp>(reshapeSplitOp);
-      if (locateReshapeSplit(
-              reshapeSplit, reshapeSplitAxis, reshapeSplitFactor, msg)) {
-        resultVal = reshapeSplit.getReshaped();
-      } else {
-        reshapeMayBeMerge = true; // Maybe a merge.
-        reshapeSplitOp = nullptr; // Negate the reshape as we don't have one.
-      }
-    }
-
-    Operation *transposeOp = nullptr;
-    if (!reshapeMayBeMerge) {
-      // Check transpose if we got a split; if we may have potentially a merge,
-      // we cannot accommodate a transpose.
-      transposeOp = usedOnlyByOpType<ONNXTransposeOp>(resultVal);
-      if (transposeOp) {
-        ONNXTransposeOp transpose = mlir::cast<ONNXTransposeOp>(transposeOp);
-        transposePattern = transpose.getPerm();
-        if (!transposePattern.has_value())
-          return notifyFailure(layoutTransform, transposeOp,
-              "Last dim is transposed (default pattern)");
-        if (!doesTransposeLeaveInnermostInPlace(transposePattern.value()))
-          return notifyFailure(
-              layoutTransform, transposeOp, "Last dim is transposed");
-        resultVal = transpose.getTransposed();
-      }
-    }
-
-    // Check reshape merge.
-    bool terminateMatch = false;
-    Operation *reshapeMergeOp = usedOnlyByOpType<ONNXReshapeOp>(resultVal);
-    if (reshapeMergeOp) {
-      ONNXReshapeOp reshapeMerge = mlir::cast<ONNXReshapeOp>(reshapeMergeOp);
-      if (!locateReshapeMerge(reshapeMerge, reshapeMergeAxis, msg)) {
-        // If we fail here, we have the option of just aborting the search.
-        reshapeMergeAxis = -1;
-        terminateMatch = true;
-        notifyFailure(
-            layoutTransform, reshapeMergeOp, msg + "; terminate match");
-      } else {
-        resultVal = reshapeMerge.getReshaped();
-      }
-    }
-
-    // Check for a Layout transform / dlf16To32
-    Operation *finalLayoutTransformOp = nullptr;
-    Operation *dlf16To32Op = nullptr;
-    if (!terminateMatch) {
-      finalLayoutTransformOp =
-          usedOnlyByOpType<ONNXLayoutTransformOp>(resultVal);
-      dlf16To32Op = usedOnlyByOpType<ZHighDLF16ToF32Op>(resultVal);
-      if (finalLayoutTransformOp) {
-        ONNXLayoutTransformOp finalLayoutTransform =
-            mlir::cast<ONNXLayoutTransformOp>(finalLayoutTransformOp);
-        if (!supportedLayoutForCompilerGeneratedStickUnstick(
-                finalLayoutTransform.getOutput(), /*nhwc*/ false)) {
-          // Cannot handle layout, just ignore this match.
-          notifyFailure(layoutTransform, finalLayoutTransformOp,
-              "Compiler unsupported final zTensor output, terminate match");
-          terminateMatch = true;
-          finalLayoutTransformOp = nullptr;
-        } else {
-          // Can handle layout, record layout.
-          std::optional<mlir::Attribute> layoutAttr =
-              finalLayoutTransform.getTargetLayout();
-          assert(layoutAttr.has_value() && "expected layout");
-          OpBuilder b(layoutTransform);
-          mlir::StringAttr layoutStringAttr = getZTensorLayoutAttr(
-              b, mlir::dyn_cast<ZTensorEncodingAttr>(layoutAttr.value()));
-          assert(layoutStringAttr && "expected layout");
-          finalLayout = layoutStringAttr;
-          resultVal = finalLayoutTransform.getOutput();
-        }
-      } else if (dlf16To32Op) {
-        ZHighDLF16ToF32Op dlf16To32 =
-            mlir::cast<ZHighDLF16ToF32Op>(dlf16To32Op);
-        hasDlf16To32 = true;
-        resultVal = dlf16To32.getOut();
-      }
-    }
-
-    LLVM_DEBUG({
-      llvm::dbgs() << "ExtendedLayoutTransform: \n  Initial LT: ";
-      layoutTransform.dump();
-      if (reshapeSplitAxis != -1) {
-        llvm::dbgs() << "  reshape split (axis " << reshapeSplitAxis
-                     << ", factor " << reshapeSplitFactor << "): ";
-        reshapeSplitOp->dump();
-      }
-      if (transposeOp) {
-        llvm::dbgs() << "  transpose: ";
-        transposeOp->dump();
-      }
-      if (reshapeMergeAxis != -1) {
-        llvm::dbgs() << "  reshape merge (axis " << reshapeMergeAxis << "): ";
-        reshapeMergeOp->dump();
-      }
-      if (finalLayoutTransformOp) {
-        llvm::dbgs() << "  final LT: ";
-        finalLayoutTransformOp->dump();
-      }
-      if (dlf16To32Op) {
-        llvm::dbgs() << "  final dlf16To32: ";
-        dlf16To32Op->dump();
-      }
-    });
-
-    // Initial LT and transpose are sufficient to be useful.
-    if (transposeOp)
-      return notifySuccess(layoutTransform, nullptr, "with transpose op");
-    // Initial LT, one reshape, one finalLT/dlf16To32 are sufficient to be
-    // useful.
-    if ((reshapeSplitAxis != -1 || reshapeMergeAxis != -1) &&
-        (finalLayoutTransformOp || dlf16To32Op))
-      return notifySuccess(
-          layoutTransform, nullptr, "no transpose, with reshape and layout");
-
-    // Not enough.
-    return notifyFailure(layoutTransform, nullptr,
-        "Does not have sufficient ops to be beneficial");
-  }
-
-  LogicalResult matchAndRewrite(ONNXLayoutTransformOp layoutTransformOp,
-      PatternRewriter &rewriter) const override {
-
-    int64_t reshapeSplitAxis, reshapeSplitFactor, reshapeMergeAxis;
-    bool hasDlf16To32;
-    std::optional<mlir::ArrayAttr> transposePattern;
-    std::optional<mlir::StringAttr> finalLayout;
-    Value resultVal;
-    if (!locatePattern(layoutTransformOp, reshapeSplitAxis, reshapeSplitFactor,
-            reshapeMergeAxis, hasDlf16To32, transposePattern, finalLayout,
-            resultVal)) {
-      return failure();
-    }
-    // Perform substitution.
-    Location loc = layoutTransformOp.getLoc();
-    auto newOp = ZHighExtendedLayoutTransformOp::create(rewriter, loc,
-        resultVal.getType(), layoutTransformOp.getData(), reshapeSplitAxis,
-        reshapeSplitFactor, transposePattern, reshapeMergeAxis, hasDlf16To32,
-        finalLayout);
-    rewriter.replaceOp(resultVal.getDefiningOp(), newOp);
-    return success();
-  }
-};
-
-//===----------------------------------------------------------------------===//
 // FusedOp patterns: match an anchor op, detect a fusible chain starting from
 // it, and replace the chain with an ONNXFusedOp of the corresponding kind.
 // The body region is IsolatedFromAbove:
@@ -875,12 +568,12 @@ struct FusionOpStickUnstick
   FusionOpStickUnstick(const FusionOpStickUnstick &pass)
       : PassWrapper<FusionOpStickUnstick, OperationPass<ModuleOp>>() {}
 
-  // Pass-level option: disables the ONNXFusedOp path for this pass invocation.
-  // Used by onnx-mlir-opt via --fusion-op-stick-unstick="disable-fused-op".
-  // The compiler-level --disable-fused-op flag also disables the path.
+  // Pass-level option: disables the creation of all ONNXFusedOp kinds for this
+  // pass invocation; only the unstick/stick absorption patterns remain. Used
+  // by onnx-mlir-opt via --fusion-op-stick-unstick="disable-fused-op". The
+  // compiler-level --disable-fused-op flag has the same effect.
   Option<bool> disableFusedOpOption{*this, "disable-fused-op",
-      llvm::cl::desc("Disable ONNXFusedOp for extended layout transform; "
-                     "fall back to hardcoded composite op."),
+      llvm::cl::desc("Disable the creation of ONNXFusedOp kinds in this pass."),
       llvm::cl::init(false)};
 
   StringRef getArgument() const override { return "fusion-op-stick-unstick"; }
@@ -958,9 +651,7 @@ struct FusionOpStickUnstick
       // pass supersedes whenever NNPA is active (targetCPU is false then).
       onnx_mlir::populateONNXFusionOpPatterns(
           patterns, &getContext(), dimAnalysis);
-    } else
-      patterns.insert<PatternsForExtendedLayoutTransform>(
-          &getContext(), dimAnalysis);
+    }
 
     if (failed(applyPatternsGreedily(module, std::move(patterns))))
       return signalPassFailure();
