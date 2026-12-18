@@ -41,7 +41,7 @@ The model only names its dependency (soname `libomp.so`, or `@rpath/libomp.dylib
 **Other programs** that link or `dlopen` a model directly (for example `g++ main.cpp ./model.so`, as in the [mnist example](mnist_example/README.md)) do not load the runtime first. For them, either:
 
 * compile the model with `--omp-runtime=static`, which makes it self-contained, as before; or
-* make `libomp.so` findable by the system loader: add onnx-mlir's `lib/onnx-mlir` to `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), or link the program itself with `<onnx-mlir>/lib/onnx-mlir/libomp.so` and an rpath to that directory. A libomp installed by the system (for example the `libomp` package of RHEL, SLES or Fedora, whose library is `libomp.so`) also satisfies the model, if it is recent enough (see [Binding at load time](#binding-at-load-time-linux)).
+* make `libomp.so` findable by the system loader: add onnx-mlir's `lib/onnx-mlir` to `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), or link the program itself with `<onnx-mlir>/lib/onnx-mlir/libomp.so` and an rpath to that directory (on Linux, put `-Wl,--no-as-needed` before it: the program does not call libomp itself, so a linker that defaults to `--as-needed`, such as gcc on Ubuntu or Debian, would drop it, and the program's rpath does not apply to the model's own dependencies). A libomp installed by the system (for example the `libomp` package of RHEL, SLES or Fedora, whose library is `libomp.so`) also satisfies the model, if it is recent enough (see [Binding at load time](#binding-at-load-time-linux)).
 
 Otherwise loading the model fails with an error naming `libomp.so`.
 
