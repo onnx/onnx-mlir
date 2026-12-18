@@ -87,12 +87,12 @@ constexpr int64_t z17WorkPerInstruction(GenericOps gop, bool isVector) {
 }
 
 // Apple silicon, from measurements on an M4 Max (2026-12-07, sequential, f32,
-// one op per value over 64k values, on one performance core; amodels/
-// micro-bench run-repay.sh and run-units.sh, results mac-prices-1207 and
-// mac-units-1207). A simple SIMD instruction measured 0.0685 and 0.0786 ns on
-// two days; prices use 0.07 ns per work unit. On Neon, only Div and Sqrt of
-// these vectorize (NeonVectorModel), so the other expensive ops are priced per
-// scalar value: the time per value, less a scalar load and store.
+// one op per value over 64k values, on one performance core; with the
+// benchmark that became utils/MachineMicroBench, whose cost.py prints a price
+// function like this one). A simple SIMD instruction measured 0.0685 and 0.0786
+// ns on two days; prices use 0.07 ns per work unit. On Neon, only Div and Sqrt
+// of these vectorize (NeonVectorModel), so the other expensive ops are priced
+// per scalar value: the time per value, less a scalar load and store.
 //
 // Measured: Erf ~9 units per value, Exp ~20, Log ~25, Pow ~30, Atan ~47, Sin
 // ~60, Tanh ~70. SIMD Abs takes 4.6 units per vector of 4 (a load, the op and

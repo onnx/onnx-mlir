@@ -1,9 +1,13 @@
 // RUN: onnx-mlir-opt --march=z16 --maccel=NNPA --shape-inference --convert-onnx-to-zhigh %s -split-input-file | FileCheck %s
 
+// Ground on z17: CPU reference vs NNPA.
+// GROUND-ALL: --compile-args=--march=z17 --additional-test-compile-args=--maccel=NNPA
+
 // -----
 
 // K is transposed explicitly on z16. Non-broadcasting mask: mask dim 1 is the
 // same as Q dim 1, so the mask collapses to [B * H, SQ, S].
+// GROUND-THIS: --shape-info=0:2x16x8x128,1:2x16x8x128,2:2x16x8x128,3:2x16x8x8
 func.func @test_attention_non_broadcasting_mask(%q: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:SQ"}, %k: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}, %v: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}, %mask: tensor<?x16x?x?xf32> {onnx.dim_params = "0:B,2:SQ,3:S"}) -> tensor<?x16x?x128xf32> {
   %none = "onnx.NoValue"() {value} : () -> none
   %y, %pk, %pv, %qk = "onnx.Attention"(%q, %k, %v, %mask, %none, %none, %none) <{is_causal = 0 : si64, qk_matmul_output_mode = 0 : si64, scale = 1.000000e+00 : f32, softcap = 0.000000e+00 : f32}> {onnx_node_name = "onnx.Attention_0"} : (tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, tensor<?x16x?x?xf32>, none, none, none) -> (tensor<?x16x?x128xf32>, none, none, none)
@@ -25,6 +29,7 @@ func.func @test_attention_non_broadcasting_mask(%q: tensor<?x16x?x128xf32> {onnx
 
 // Broadcasting mask: mask dim 1 is 1 while Q dim 1 is 16. The mask is not
 // expanded, so it collapses to [B, SQ, S].
+// GROUND-THIS: --shape-info=0:2x16x8x128,1:2x16x8x128,2:2x16x8x128,3:2x1x8x8
 func.func @test_attention_broadcasting_mask(%q: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:SQ"}, %k: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}, %v: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}, %mask: tensor<?x1x?x?xf32> {onnx.dim_params = "0:B,2:SQ,3:S"}) -> tensor<?x16x?x128xf32> {
   %none = "onnx.NoValue"() {value} : () -> none
   %y, %pk, %pv, %qk = "onnx.Attention"(%q, %k, %v, %mask, %none, %none, %none) <{is_causal = 0 : si64, qk_matmul_output_mode = 0 : si64, scale = 1.000000e+00 : f32, softcap = 0.000000e+00 : f32}> {onnx_node_name = "onnx.Attention_0"} : (tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, tensor<?x1x?x?xf32>, none, none, none) -> (tensor<?x16x?x128xf32>, none, none, none)
@@ -163,6 +168,7 @@ func.func @test_attention_not_lowered_causal(%q: tensor<?x16x?x128xf32> {onnx.di
 // -----
 
 // There is no mask, so the op is not lowered.
+// GROUND-THIS: --shape-info=0:2x16x8x128,1:2x16x8x128,2:2x16x8x128
 func.func @test_attention_not_lowered_no_mask(%q: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:SQ"}, %k: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}, %v: tensor<?x16x?x128xf32> {onnx.dim_params = "0:B,2:S"}) -> tensor<?x16x?x128xf32> {
   %none = "onnx.NoValue"() {value} : () -> none
   %y, %pk, %pv, %qk = "onnx.Attention"(%q, %k, %v, %none, %none, %none, %none) <{is_causal = 0 : si64, qk_matmul_output_mode = 0 : si64, scale = 1.000000e+00 : f32, softcap = 0.000000e+00 : f32}> {onnx_node_name = "onnx.Attention_0"} : (tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, tensor<?x16x?x128xf32>, none, none, none, none) -> (tensor<?x16x?x128xf32>, none, none, none)
@@ -213,4 +219,29 @@ func.func @test_attention_not_lowered_large_batch(%q: tensor<512x128x8x64xf32>, 
   // CHECK-LABEL: func.func @test_attention_not_lowered_large_batch
   // CHECK-NOT: zhigh.SDPA3D
   // CHECK: "onnx.Attention"
+}
+
+// -----
+
+// The 3D shapes of the collapsing reshapes are built from onnx.Dim and
+// constants, not from onnx.Shape, so that the collapsed values keep a single
+// use and their dims can be related by DimAnalysis.
+// GROUND-THIS: --shape-info=0:2x12x16x32,1:2x12x16x32,2:2x12x16x32,3:2x1x16x16
+func.func @test_attention_collapse_shape_from_dims(%q: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %k: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %v: tensor<?x12x?x32xf32> {onnx.dim_params = "0:B,2:S"}, %mask: tensor<?x1x?x?xf32> {onnx.dim_params = "0:B,2:S,3:S"}) -> tensor<?x12x?x32xf32> {
+  %none = "onnx.NoValue"() {value} : () -> none
+  %y, %pk, %pv, %qk = "onnx.Attention"(%q, %k, %v, %mask, %none, %none, %none) <{is_causal = 0 : si64, qk_matmul_output_mode = 0 : si64, scale = 1.000000e+00 : f32, softcap = 0.000000e+00 : f32}> {onnx_node_name = "onnx.Attention_0"} : (tensor<?x12x?x32xf32>, tensor<?x12x?x32xf32>, tensor<?x12x?x32xf32>, tensor<?x1x?x?xf32>, none, none, none) -> (tensor<?x12x?x32xf32>, none, none, none)
+  return %y : tensor<?x12x?x32xf32>
+
+  // CHECK-LABEL: func.func @test_attention_collapse_shape_from_dims
+  // CHECK-NOT: "onnx.Shape"
+  // CHECK-DAG: [[MINUS_ONE:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
+  // CHECK-DAG: [[DIM_Q:%.+]] = "onnx.Dim"(%arg0) <{axis = 2 : si64}>
+  // CHECK-DAG: [[HEAD_SIZE:%.+]] = onnx.Constant dense<32> : tensor<1xi64>
+  // CHECK: [[SHAPE_Q:%.+]] = "onnx.Concat"([[MINUS_ONE]], [[DIM_Q]], [[HEAD_SIZE]]) <{axis = 0 : si64}>
+  // CHECK: [[Q_3D:%.+]] = "onnx.Reshape"(%arg0, [[SHAPE_Q]]) <{allowzero = 0 : si64}> : (tensor<?x12x?x32xf32>, tensor<3xi64>) -> tensor<?x?x32xf32>
+  // CHECK: "zhigh.Stick"([[Q_3D]]) <{layout = "3DS"}>
+  // CHECK-NOT: "onnx.Shape"
+  // CHECK: "zhigh.SDPA3D"
+  // CHECK-NOT: "onnx.Shape"
+  // CHECK: return
 }

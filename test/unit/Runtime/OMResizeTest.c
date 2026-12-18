@@ -29,9 +29,9 @@
 
 /* Declarations for the OMResize.c public entry points (not in public header) */
 extern void Resize_Scales(OMTensor *output, OMTensor *data, OMTensor *scales,
-    char *mode_str, char *nearest_mode);
+    const char *mode_str, const char *nearest_mode);
 extern void Resize_Size(OMTensor *output, OMTensor *data, OMTensor *size,
-    char *mode_str, char *nearest_mode);
+    const char *mode_str, const char *nearest_mode);
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                     */

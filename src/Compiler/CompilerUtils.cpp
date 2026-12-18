@@ -916,7 +916,7 @@ static std::string getDataLayout(const Location &loc) {
           mcpuForLLVMToolchain, "" /*features*/, ops, std::nullopt)};
   if (!targetMachine) {
     emitError(loc, "failed to create target machine");
-    return nullptr;
+    return "";
   }
 
   const llvm::DataLayout &dl = targetMachine->createDataLayout();

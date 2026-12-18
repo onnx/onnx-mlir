@@ -179,6 +179,9 @@ struct MathBuilder final : DialectBuilder {
   mlir::Value max(mlir::Value lhs, mlir::Value rhs) const; // B.
 
   mlir::Value constant(mlir::Type type, double val) const;
+  // Scalar constant from an IntegerAttr or FloatAttr, keeping its exact value
+  // (e.g. a splat read from an ElementsAttr).
+  mlir::Value constant(mlir::TypedAttr val) const;
   mlir::Value constantIndex(int64_t val) const;
 
   mlir::TypedAttr negativeInfAttr(mlir::Type type) const;
