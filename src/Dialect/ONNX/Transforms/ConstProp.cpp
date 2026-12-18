@@ -969,7 +969,7 @@ Value ConstPropPad(PatternRewriter &rewriter, Value replacingValue, Value data,
   ONNXPadOpShapeHelper shapeHelper(op, {});
   auto outcome = shapeHelper.computeShape();
   assert(succeeded(outcome) && "Failed to scan pad op parameters");
-  SmallVector<int64_t> shape, pads;
+  SmallVector<int64_t> pads;
   IndexExpr::getLiteral(shapeHelper.pads, pads);
 
   OnnxElementsAttrBuilder elementsBuilder(rewriter.getContext());
@@ -977,6 +977,34 @@ Value ConstPropPad(PatternRewriter &rewriter, Value replacingValue, Value data,
   WideNum padNum = isa<NoneType>(padValue.getType())
                        ? asWideNum(0, dataElements.getElementType())
                        : getScalarNum(padValue);
+
+  // A negative pad removes elements: slice off the removed elements first,
+  // then pad with the non-negative pads. When an axis loses every element,
+  // the result holds only the pad value: slice to an empty tensor and pad it
+  // to the result shape.
+  if (llvm::any_of(pads, [](int64_t pad) { return pad < 0; })) {
+    ArrayRef<int64_t> dataShape = dataElements.getShapedType().getShape();
+    size_t rank = dataShape.size();
+    SmallVector<int64_t> starts(rank), sizes(rank), steps(rank, 1);
+    bool padOnly = false;
+    for (size_t i = 0; i < rank; ++i) {
+      starts[i] = std::max<int64_t>(-pads[i], 0);
+      sizes[i] =
+          dataShape[i] - starts[i] - std::max<int64_t>(-pads[i + rank], 0);
+      padOnly |= sizes[i] <= 0;
+    }
+    for (size_t i = 0; i < rank; ++i) {
+      if (padOnly) {
+        // Pad the empty slice on the begin side up to the result size.
+        pads[i] = dataShape[i] + pads[i] + pads[i + rank];
+        pads[i + rank] = starts[i] = sizes[i] = 0;
+      } else {
+        pads[i] = std::max<int64_t>(pads[i], 0);
+        pads[i + rank] = std::max<int64_t>(pads[i + rank], 0);
+      }
+    }
+    dataElements = elementsBuilder.slice(dataElements, sizes, starts, steps);
+  }
   ElementsAttr paddedElements = elementsBuilder.pad(dataElements, pads, padNum);
   return createReplacingConstantOp(rewriter, replacingValue, paddedElements);
 }
