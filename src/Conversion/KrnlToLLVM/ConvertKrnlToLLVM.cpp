@@ -227,6 +227,11 @@ void populateAffineAndKrnlToLLVMConversion(RewritePatternSet &patterns,
   // Required when ProcessStickData emits subviews with strided result types
   // (e.g. memref<4x8xf32> -> memref<1x8xf32, strided<[8,1]>>).
   memref::populateExpandStridedMetadataPatterns(patterns);
+  // Approximate math ops that are left without a MathToLLVM lowering (e.g.
+  // erf). Ops that MathToLLVM lowers, such as tanh and exp, become LLVM
+  // intrinsics here instead; tanh and erf are approximated before this
+  // conversion in ConvertKrnlToLLVMPass::runOnOperation.
+  populateMathPolynomialApproximationPatterns(patterns);
   arith::populateArithExpandOpsPatterns(patterns);
   populateMathToLLVMConversionPatterns(typeConverter, patterns);
   populateFuncToLLVMConversionPatterns(typeConverter, patterns);
@@ -1095,7 +1100,7 @@ void ConvertKrnlToLLVMPass::runOnOperation() {
   };
   SmallVector<Operation *> mathOps;
   module.walk([&](Operation *op) {
-    if (isa<math::TanhOp, math::ErfOp>(op))
+    if (isApproximated(op->getName().getStringRef()))
       mathOps.push_back(op);
   });
   RewritePatternSet approximationPatterns(ctx);

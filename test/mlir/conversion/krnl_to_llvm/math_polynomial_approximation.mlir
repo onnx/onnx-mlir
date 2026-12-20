@@ -27,6 +27,33 @@ func.func @test_tanh_vector_f32(%arg0: vector<8xf32>) -> vector<8xf32> {
 
 // -----
 
+// f16 tanh is computed in f32 and approximated.
+func.func @test_tanh_f16(%arg0: f16) -> f16 {
+  %0 = math.tanh %arg0 : f16
+  return %0 : f16
+}
+// CHECK-LABEL: llvm.func @test_tanh_f16
+// CHECK-NOT:     llvm.intr.tanh
+// CHECK:         llvm.fpext %{{.*}} : f16 to f32
+// CHECK:         llvm.intr.fma{{.*}} : (f32, f32, f32) -> f32
+// CHECK:         llvm.fptrunc %{{.*}} : f32 to f16
+// CHECK-NOT:     llvm.intr.tanh
+// CHECK:         llvm.return
+
+// -----
+
+// math.erf has no MathToLLVM lowering, so the conversion fails if it is not
+// approximated.
+func.func @test_erf_f32(%arg0: f32) -> f32 {
+  %0 = math.erf %arg0 : f32
+  return %0 : f32
+}
+// CHECK-LABEL: llvm.func @test_erf_f32
+// CHECK:         llvm.intr.fma{{.*}} : (f32, f32, f32) -> f32
+// CHECK:         llvm.return
+
+// -----
+
 // There is no f64 approximation.
 func.func @test_tanh_f64(%arg0: f64) -> f64 {
   %0 = math.tanh %arg0 : f64
