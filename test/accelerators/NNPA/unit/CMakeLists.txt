@@ -86,6 +86,16 @@ if (${CMAKE_SYSTEM_PROCESSOR} STREQUAL "s390x")
     LINK_LIBS PRIVATE
     RuntimeNNPA
     ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libzdnn.a
+    m
     )
+  # With ZDNNX_WITH_OMP, RuntimeNNPA's zdnnx code is compiled with -fopenmp
+  # and calls the OpenMP runtime (GOMP_* with gcc, __kmpc_* with clang), which
+  # a static library does not bring along: link the static libomp, as
+  # BenchZdnnxScaling does, so that the test is self-contained.
+  if (ZDNNX_WITH_OMP)
+    add_dependencies(TestZdnnxCreateView ompruntime)
+    target_link_libraries(TestZdnnxCreateView PRIVATE
+      ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libompruntime.a pthread dl)
+  endif()
 
 endif()

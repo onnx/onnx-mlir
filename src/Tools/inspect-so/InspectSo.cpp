@@ -20,6 +20,8 @@
 #include <iostream>
 #include <string>
 
+#include "src/Runtime/OMOMPRuntimeLoader.h"
+
 using queryEntryPointsFuncType = const char *const *(*)(int64_t *);
 using signatureFuncType = const char *(*)(const char *);
 using compilationInfoFuncType = const char *(*)();
@@ -32,6 +34,11 @@ int main(int argc, char **argv) {
   }
 
   std::string filename = argv[1];
+
+  // A model compiled with --parallel (--omp-runtime=shared, the default)
+  // needs the shared OpenMP runtime: load it first, from lib/onnx-mlir next
+  // to this binary's bin/ dir, as the other runtimes do.
+  omLoadOMPRuntimeNextTo();
 
   void *handle = dlopen(filename.c_str(), RTLD_LAZY | RTLD_LOCAL);
   if (!handle) {

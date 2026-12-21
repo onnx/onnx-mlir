@@ -76,6 +76,7 @@ int repeatOnnxTransform;                               // onnx-mlir only
 std::string shapeInformation;                          // onnx-mlir only
 std::string dimParams;                                 // onnx-mlir only
 ModelSize modelSize;                                   // onnx-mlir only
+OMPRuntimeKind ompRuntime;                             // onnx-mlir only
 bool storeConstantsToFile;                             // onnx-mlir only
 float constantsToFileTotalThreshold;                   // onnx-mlir only
 float constantsToFileSingleThreshold;                  // onnx-mlir only
@@ -795,6 +796,31 @@ void setParallelOptHelpDefault(
       targetName + ": " + std::to_string(expectedThreads) + " threads");
   enableParallelOpt.setDescription(parallelOptHelp);
 }
+
+// The shared runtime is the default where the runtimes (ExecutionSession,
+// PyRuntime, om_pyrt) load it before the model: Linux and macOS.
+static constexpr OMPRuntimeKind ompRuntimeDefault =
+#if defined(__linux__) || defined(__APPLE__)
+    OMPRuntimeShared;
+#else
+    OMPRuntimeStatic;
+#endif
+static llvm::cl::opt<OMPRuntimeKind, true> ompRuntimeOpt("omp-runtime",
+    llvm::cl::desc(
+        "How a model compiled with --parallel links the OpenMP runtime:\n"
+        "shared (default on Linux and macOS): the model needs libomp.so\n"
+        "(.dylib on macOS), which ExecutionSession, PyRuntime and om_pyrt\n"
+        "load before the model unless a copy is already loaded, so that all\n"
+        "models in a process share one OpenMP runtime (one thread pool).\n"
+        "static: the runtime is embedded in the model, with its symbols\n"
+        "hidden (self-contained model, one runtime copy per model; with\n"
+        "another libomp in the process, libomp aborts with OMP: Error #15)."),
+    llvm::cl::location(ompRuntime),
+    llvm::cl::values(clEnumValN(OMPRuntimeShared, "shared",
+                         "Link the shared libomp (one copy for all models)."),
+        clEnumValN(OMPRuntimeStatic, "static",
+            "Embed a private copy of libomp in the model.")),
+    llvm::cl::init(ompRuntimeDefault), llvm::cl::cat(OnnxMlirOptions));
 
 static llvm::cl::opt<bool, true> disableCollapseOpt("disable-collapse",
     llvm::cl::desc(
@@ -1865,9 +1891,9 @@ void initCompilerConfig() {
             : std::vector<std::string>{"jniruntime", "cruntime"});
     addCompilerConfig(CCM_SHARED_LIB_PATH_DEPS, {getLibraryPath()});
 
-    // Add OpenMP LLVM library if parallel is enabled.
+    // Add the OpenMP runtime if parallel is enabled.
     if (enableParallel)
-      addCompilerConfig(CCM_SHARED_LIB_DEPS, {"ompruntime"});
+      addCompilerConfig(CCM_SHARED_LIB_DEPS, {OM_OMP_RUNTIME_LIB_TOKEN});
 
     // Add user specified libs and their path
     // Multiple lib or directory can be specified with multiple options.

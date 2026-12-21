@@ -1,5 +1,5 @@
-// Test that a model compiled with --parallel keeps the OpenMP runtime it
-// embeds (libompruntime.a) private: the runtime is linked into the model, but
+// Test that a model compiled with --parallel --omp-runtime=static keeps the
+// OpenMP runtime it embeds (libompruntime.a) private: the runtime is linked into the model, but
 // none of its symbols are exported. Otherwise the dynamic loader may bind the
 // model's OpenMP calls to another OpenMP runtime loaded in the same process
 // (for example PyTorch's libomp), which crashes at the model's first parallel
@@ -8,7 +8,7 @@
 // REQUIRES: openmp
 // REQUIRES: system-linux || system-darwin
 
-// RUN: onnx-mlir -O3 --parallel %s -o %t | FileCheck --check-prefix=COMPILE %s
+// RUN: onnx-mlir -O3 --parallel --omp-runtime=static %s -o %t | FileCheck --check-prefix=COMPILE %s
 
 // The OpenMP runtime is linked into the model (as local symbols).
 // RUN: llvm-nm --defined-only %t.so | FileCheck --check-prefix=LINKED %s

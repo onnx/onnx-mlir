@@ -8,10 +8,11 @@ Traditionally, PyRuntimeC is built alongside the onnx-mlir compiler, which requi
 
 ## Prerequisites
 
-- CMake (version 3.15 or higher recommended)
+- CMake (version 3.26 or higher)
 - Python 3.x with pip
 - C++ compiler with C++17 support
 - onnx-mlir source code (cloned from repository)
+- git 2.25 or higher and access to GitHub, to fetch the OpenMP runtime's sources (see below)
 
 ## Installing with pip
 
@@ -39,6 +40,7 @@ pip install .
 This will:
 - Configure CMake with `-DONNX_MLIR_TARGET_TO_BUILD=OMPyRt`
 - Build the C++ extensions (PyRuntimeC, PyOMCompileC)
+- Build the shared OpenMP runtime (`libomp.so`, `.dylib` on macOS), needed by models compiled with `--parallel`, from libomp's sources, fetched at the llvm-project commit in `utils/clone-mlir.sh`
 - Install the `om_pyrt` Python package
 
 ## Building with CMake (alternative)
@@ -123,6 +125,7 @@ In lightweight mode, only the following components are built:
 - **Python driver** (`src/Runtime/python`)
 - **Utility functions**
 - **third_party/pybind11**
+- **Shared OpenMP runtime** (`libomp.so`, `src/Runtime/omp`). PyRuntimeC loads it before any model, unless a libomp of that name is already loaded, so that all models in the process share one OpenMP runtime. If the package is ever repaired with `auditwheel`, exclude it (`--exclude libomp.so`): a renamed copy is no longer found by the models (see [OpenMPRuntime.md](OpenMPRuntime.md)). Models compiled with `--omp-runtime=static` embed their own copy and do not need it. Its sources are fetched into the build directory: a shallow, sparse git checkout of the few llvm-project directories libomp's build reads, at the commit in `utils/clone-mlir.sh` (see [OpenMPRuntime.md](OpenMPRuntime.md)); no llvm-project checkout is needed. Without access to GitHub, point `-DONNX_MLIR_LLVM_PROJECT_DIR` to an llvm-project checkout (with `pip install .`: `-Ccmake.define.ONNX_MLIR_LLVM_PROJECT_DIR=...`). To build without the shared runtime, use `-DONNX_MLIR_ENABLE_OPENMP=OFF`.
 
 The lightweight PyRuntimeC build is controlled by the CMake option: `ONNX_MLIR_TARGET_TO_BUILD=OMPyRt`
 
