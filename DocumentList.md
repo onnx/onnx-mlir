@@ -60,6 +60,7 @@ The compiled ONNX model can be executed with either a
 * [RunTorchModel.md](RunTorchModel.md) describes installing the `torch_onnxmlir` package to run a torch model via `torch.compile()`.
 * [JsonConfigFile.md](JsonConfigFile.md) describes the general JSON configuration file for specifying compile options.
 * [InputVerification.md](InputVerification.md) describes runtime input verification including symbolic dimension consistency checking.
+* [OpenMPRuntime.md](OpenMPRuntime.md) describes the OpenMP runtime used by models compiled with `--parallel` (`--omp-runtime=shared|static`) and how to run them.
 
 # Testing and Debugging
 The routine testing for onnx-mlir build is described in this [document](Testing.md).
