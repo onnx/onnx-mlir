@@ -130,7 +130,8 @@ def ONNXCustomOp:ONNX_Op<"Custom",
     variadic outputs.
 
     When attributes for shape inference are not provided, the shape inference
-    for CustomOp will simply pass through.
+    for CustomOp will simply pass through. Without a shape_infer_pattern,
+    generic Krnl lowering requires all results to have static shapes.
 
     All of these additional attributes are optional, designed to be less
     intrusive. The .mlir file can remain the same when a new attribute is

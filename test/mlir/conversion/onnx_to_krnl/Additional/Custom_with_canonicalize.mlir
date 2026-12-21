@@ -60,3 +60,45 @@ func.func @test_custom_dynamic1(%arg0: tensor<1024xi32>, %arg1: tensor<?x4xf32>)
 // CHECK:           "krnl.call"([[RES_]], [[PARAM_0_]], [[PARAM_1_]]) <{funcName = "testcall", numOfOutput = 1 : si64}> : (memref<?x4xf32>, memref<1024xi32>, memref<?x4xf32>) -> ()
 // CHECK:           return [[RES_]] : memref<?x4xf32>
 // CHECK:         }
+
+// -----
+
+func.func @static_result(%x: tensor<1x4xf32>) -> tensor<1x2xf32> {
+  %y = "onnx.Custom"(%x) {function_name = "project"} : (tensor<1x4xf32>) -> tensor<1x2xf32>
+  return %y : tensor<1x2xf32>
+}
+// CHECK-LABEL: func.func @static_result(
+// CHECK-SAME:    [[X:%.*]]: memref<1x4xf32>
+// CHECK-NEXT:    [[Y:%.*]] = memref.alloc() {{.*}}: memref<1x2xf32>
+// CHECK-NEXT:    "krnl.call"([[Y]], [[X]]) <{funcName = "project", numOfOutput = 1 : si64}>
+// CHECK-NEXT:    return [[Y]] : memref<1x2xf32>
+
+// -----
+
+func.func @multi(%x: tensor<?x4xf32>) -> (tensor<2xi64>, tensor<f32>) {
+  %y:2 = "onnx.Custom"(%x) {function_name = "pair", tag = 7 : i64} : (tensor<?x4xf32>) -> (tensor<2xi64>, tensor<f32>)
+  return %y#0, %y#1 : tensor<2xi64>, tensor<f32>
+}
+// CHECK-LABEL: func.func @multi(
+// CHECK-SAME:    [[X:%.*]]: memref<?x4xf32>
+// CHECK-NEXT:    [[A:%.*]] = memref.alloc() {{.*}}: memref<2xi64>
+// CHECK-NEXT:    [[B:%.*]] = memref.alloc() : memref<f32>
+// CHECK-NEXT:    "krnl.call"([[A]], [[B]], [[X]]) <{funcName = "pair", numOfOutput = 2 : si64}> {tag = 7 : i64}
+// CHECK-NEXT:    return [[A]], [[B]] : memref<2xi64>, memref<f32>
+
+// -----
+
+// Partial conversion must leave all results for another lowering when one
+// result needs runtime dimensions that the Custom op cannot provide.
+func.func @mixed(%x: tensor<?x4xf32>) -> (tensor<2xi64>, tensor<?xf32>) {
+  %y:2 = "onnx.Custom"(%x) {function_name = "project"} : (tensor<?x4xf32>) -> (tensor<2xi64>, tensor<?xf32>)
+  return %y#0, %y#1 : tensor<2xi64>, tensor<?xf32>
+}
+// CHECK-LABEL: func.func @mixed(
+// CHECK-NOT:     memref.alloc
+// CHECK-NOT:     "krnl.call"
+// CHECK:         "onnx.Custom"({{.*}}) <{function_name = "project"}>
+// CHECK-SAME:    -> (tensor<2xi64>, tensor<?xf32>)
+// CHECK-NOT:     memref.alloc
+// CHECK-NOT:     "krnl.call"
+// CHECK:         return

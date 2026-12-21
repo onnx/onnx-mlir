@@ -31,6 +31,17 @@ struct ONNXCustomOpLowering : public OpConversionPattern<ONNXCustomOp> {
     Location loc = op->getLoc();
     ValueRange operands = operandAdaptor.getOperands();
 
+    // Without a pattern, all output buffers need a declared static shape.
+    bool hasPattern = customOp.getShapeInferPattern().has_value();
+    if (!hasPattern) {
+      for (Type type : op->getResultTypes()) {
+        auto shaped = dyn_cast<ShapedType>(type);
+        if (!shaped || !shaped.hasStaticShape())
+          return rewriter.notifyMatchFailure(op,
+              "expected static result shapes without a shape_infer_pattern");
+      }
+    }
+
     // Helper builders.
     MultiDialectBuilder<AffineBuilder, IndexExprBuilderForKrnl, KrnlBuilder,
         MemRefBuilder>
@@ -39,7 +50,8 @@ struct ONNXCustomOpLowering : public OpConversionPattern<ONNXCustomOp> {
 
     // Get shape.
     ONNXCustomOpShapeHelper shapeHelper(op, operands, &create.krnlIE);
-    shapeHelper.computeShapeAndAssertOnFailure();
+    if (hasPattern)
+      shapeHelper.computeShapeAndAssertOnFailure();
 
     // Prepare outputs for krnl.call
     SmallVector<Type, 4> outputMemRefTypes;
@@ -49,8 +61,9 @@ struct ONNXCustomOpLowering : public OpConversionPattern<ONNXCustomOp> {
       MemRefType outputMemRefType =
           mlir::cast<MemRefType>(typeConverter->convertType(ty));
       outputMemRefTypes.emplace_back(outputMemRefType);
-      Value alloc = create.mem.alignedAlloc(
-          outputMemRefType, shapeHelper.getOutputDims(idx));
+      Value alloc = !hasPattern ? create.mem.alignedAlloc(outputMemRefType)
+                                : create.mem.alignedAlloc(outputMemRefType,
+                                      shapeHelper.getOutputDims(idx));
       outputAllocs.emplace_back(alloc);
     }
 
