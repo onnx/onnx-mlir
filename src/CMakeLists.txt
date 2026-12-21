@@ -4,18 +4,7 @@
 # Otherwise, continue with default onnx-mlir project
 choose_build_target()
 
-# Find OpenMP headers built by LLVM
-find_path(OPENMP_INCLUDE_DIR
-  NAMES omp.h
-  HINTS
-    ${LLVM_BUILD_BINARY_DIR}/lib/clang/*/include
-  NO_DEFAULT_PATH
-)
-if(OPENMP_INCLUDE_DIR)
-  set(OMP_SUPPORTED ON)
-else()
-  set(OMP_SUPPORTED OFF)
-endif()
+include(Runtime/omp/OMOpenMP.cmake)
 
 add_subdirectory(Accelerators)
 add_subdirectory(Interface)

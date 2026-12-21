@@ -206,7 +206,7 @@ struct KrnlParallelCost {
   // This also covers a region entered repeatedly by a loop around the nest
   // that the site does not hand over: with its work declared, each entry must
   // repay its fork cost, however many entries there are.
-  std::optional<TripCountProduct> bodyCost;
+  std::optional<TripCountProduct> bodyCost = std::nullopt;
 };
 
 // What the decision procedure concluded: no parallelism, one level, or a group

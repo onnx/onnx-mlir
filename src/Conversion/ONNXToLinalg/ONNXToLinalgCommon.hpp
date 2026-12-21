@@ -96,6 +96,10 @@ void populateLoweringONNXConstantOpToLinalgPattern(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &typeConverter,
     mlir::MLIRContext *ctx, const std::string &linalgOps, bool useLinalgPath);
 
+void populateLoweringONNXConstantOfShapeOpToLinalgPattern(
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &typeConverter,
+    mlir::MLIRContext *ctx, const std::string &linalgOps, bool useLinalgPath);
+
 void populateLoweringONNXIdentityOpToLinalgPattern(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &typeConverter,
     mlir::MLIRContext *ctx, const std::string &linalgOps, bool useLinalgPath);

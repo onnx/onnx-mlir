@@ -1,5 +1,8 @@
 // RUN: onnx-mlir-opt --march=arch15 --maccel=NNPA --shape-inference --rewrite-onnx-for-zhigh --canonicalize %s -split-input-file | FileCheck %s
 
+// Ground on z17: CPU reference vs NNPA.
+// GROUND-ALL: --compile-args=--march=z17 --additional-test-compile-args=--maccel=NNPA
+
 // -----
 
 // Do not Split MatMul because a dimension does not exceeds NNPAGetMaxForDim for e2 of 1048576.
@@ -119,6 +122,9 @@ func.func @test_matmul_splitting_arch15_A_B(%arg0: tensor<?x2097152x768xf32>, %a
 
 // Rewrite N-D QLinearMatMul into 3-D one.
   
+// GROUND-THIS: --shape-info=0:2x3x384x64,1:2x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_nd(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<?x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x64x384xi8>
@@ -126,39 +132,39 @@ func.func @test_nd_qlinearmatmul_nd_nd(%arg0: tensor<?x?x384x64xf32> {onnx.dim_p
   %3 = "onnx.DequantizeLinear"(%2, %arg2, %arg3) : (tensor<?x?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x384xf32>
   return %3 : tensor<?x?x384x384xf32>
 
-// CHECK-LABEL:  func.func @test_nd_qlinearmatmul
+// CHECK-LABEL:  func.func @test_nd_qlinearmatmul_nd_nd
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, [[PARAM_1_:%.+]]: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, [[PARAM_2_:%.+]]: tensor<f32>, [[PARAM_3_:%.+]]: tensor<i8>) -> tensor<?x?x384x384xf32> {
-  // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
-  // CHECK-DAG:       [[VAR_6_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
-  // CHECK:           [[VAR_7_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_3_]], [[VAR_2_]], [[VAR_4_]], [[VAR_1_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-  // CHECK:           [[VAR_8_:%.+]] = "onnx.Concat"([[VAR_5_]], [[VAR_7_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-  // CHECK:           [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<?x?x384x64xf32>, tensor<3xi64>) -> tensor<?x384x64xf32>
-  // CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.QuantizeLinear"([[VAR_9_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x384x64xi8>
-  // CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<?x?x64x384xf32>) -> tensor<4xi64>
-  // CHECK:           [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_11_]], [[VAR_3_]], [[VAR_2_]], [[VAR_4_]], [[VAR_1_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-  // CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_5_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-  // CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<?x?x64x384xf32>, tensor<3xi64>) -> tensor<?x64x384xf32>
-  // CHECK:           [[VAR_15_:%.+]] = "onnx.QuantizeLinear"([[VAR_14_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x64x384xi8>
-  // CHECK:           [[VAR_16_:%.+]] = "onnx.QLinearMatMul"([[VAR_10_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_15_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<?x384x64xi8>, tensor<f32>, tensor<i8>, tensor<?x64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
-  // CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.DequantizeLinear"([[VAR_16_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64}> : (tensor<?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xf32>
-  // CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
-  // CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<?x?x64x384xf32>) -> tensor<4xi64>
-  // CHECK-NOT: separator of consecutive DAGs
-  // CHECK-DAG:       [[VAR_20_:%.+]] = "onnx.Slice"([[VAR_18_]], [[VAR_4_]], [[VAR_0_]], [[VAR_4_]], [[VAR_1_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-  // CHECK-DAG:       [[VAR_21_:%.+]] = "onnx.Slice"([[VAR_19_]], [[VAR_0_]], [[VAR_2_]], [[VAR_4_]], [[VAR_1_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-  // CHECK:           [[VAR_22_:%.+]] = "onnx.Concat"([[VAR_20_]], [[VAR_21_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-  // CHECK:           [[VAR_23_:%.+]] = "onnx.Reshape"([[VAR_17_]], [[VAR_22_]]) <{allowzero = 0 : si64}> : (tensor<?x384x384xf32>, tensor<4xi64>) -> tensor<?x?x384x384xf32>
-  // CHECK:           return [[VAR_23_]] : tensor<?x?x384x384xf32>
-  // CHECK:         }
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<384> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
+// CHECK:           [[VAR_7_:%.+]] = "onnx.Concat"([[VAR_6_]], [[VAR_5_]], [[VAR_4_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_8_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_7_]]) <{allowzero = 0 : si64}> : (tensor<?x?x384x64xf32>, tensor<3xi64>) -> tensor<?x384x64xf32>
+// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.QuantizeLinear"([[VAR_8_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x384x64xi8>
+// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_6_]], [[VAR_4_]], [[VAR_5_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_11_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_10_]]) <{allowzero = 0 : si64}> : (tensor<?x?x64x384xf32>, tensor<3xi64>) -> tensor<?x64x384xf32>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.QuantizeLinear"([[VAR_11_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x64x384xi8>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.QLinearMatMul"([[VAR_9_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_12_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<?x384x64xi8>, tensor<f32>, tensor<i8>, tensor<?x64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.DequantizeLinear"([[VAR_13_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64}> : (tensor<?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xf32>
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<?x?x64x384xf32>) -> tensor<4xi64>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_16_]], [[VAR_1_]], [[VAR_0_]], [[VAR_3_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_3_]], [[VAR_1_]], [[VAR_3_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_18_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_20_:%.+]] = "onnx.Reshape"([[VAR_14_]], [[VAR_19_]]) <{allowzero = 0 : si64}> : (tensor<?x384x384xf32>, tensor<4xi64>) -> tensor<?x?x384x384xf32>
+// CHECK:           return [[VAR_20_]] : tensor<?x?x384x384xf32>
+// CHECK:         }
 }
 
 // -----
 
+// GROUND-THIS: --shape-info=0:2x3x384x64
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_2d(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<64x384xf32>, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<64x384xi8>
@@ -169,32 +175,33 @@ func.func @test_nd_qlinearmatmul_nd_2d(%arg0: tensor<?x?x384x64xf32> {onnx.dim_p
 // CHECK-LABEL:  func.func @test_nd_qlinearmatmul_nd_2d
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, [[PARAM_1_:%.+]]: tensor<64x384xf32>, [[PARAM_2_:%.+]]: tensor<f32>, [[PARAM_3_:%.+]]: tensor<i8>) -> tensor<?x?x384x384xf32> {
 // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[64, 384]> : tensor<2xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.QuantizeLinear"([[PARAM_1_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<64x384xi8>
-// CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_9_:%.+]] = "onnx.Slice"([[VAR_8_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_6_]], [[VAR_9_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_11_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_10_]]) <{allowzero = 0 : si64}> : (tensor<?x?x384x64xf32>, tensor<3xi64>) -> tensor<?x384x64xf32>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.QuantizeLinear"([[VAR_11_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x384x64xi8>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.QLinearMatMul"([[VAR_12_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_7_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<?x384x64xi8>, tensor<f32>, tensor<i8>, tensor<64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
-// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.DequantizeLinear"([[VAR_13_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64}> : (tensor<?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xf32>
-// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_5_]], [[VAR_1_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_2_]], [[VAR_4_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_18_:%.+]] = "onnx.Concat"([[VAR_16_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_19_:%.+]] = "onnx.Reshape"([[VAR_14_]], [[VAR_18_]]) <{allowzero = 0 : si64}> : (tensor<?x384x384xf32>, tensor<4xi64>) -> tensor<?x?x384x384xf32>
-// CHECK:           return [[VAR_19_]] : tensor<?x?x384x384xf32>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<384> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.QuantizeLinear"([[PARAM_1_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<64x384xi8>
+// CHECK:           [[VAR_9_:%.+]] = "onnx.Concat"([[VAR_7_]], [[VAR_6_]], [[VAR_5_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_10_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_9_]]) <{allowzero = 0 : si64}> : (tensor<?x?x384x64xf32>, tensor<3xi64>) -> tensor<?x384x64xf32>
+// CHECK:           [[VAR_11_:%.+]] = "onnx.QuantizeLinear"([[VAR_10_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x384x64xi8>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.QLinearMatMul"([[VAR_11_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_8_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<?x384x64xi8>, tensor<f32>, tensor<i8>, tensor<64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
+// CHECK-DAG:       [[VAR_13_:%.+]] = "onnx.DequantizeLinear"([[VAR_12_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64}> : (tensor<?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xf32>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<?x?x384x64xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_3_]], [[VAR_1_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK:           [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_14_]], [[VAR_4_]], [[VAR_2_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_17_:%.+]] = "onnx.Concat"([[VAR_16_]], [[VAR_15_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_18_:%.+]] = "onnx.Reshape"([[VAR_13_]], [[VAR_17_]]) <{allowzero = 0 : si64}> : (tensor<?x384x384xf32>, tensor<4xi64>) -> tensor<?x?x384x384xf32>
+// CHECK:           return [[VAR_18_]] : tensor<?x?x384x384xf32>
 // CHECK:         }
 }
 
 // -----
 
+// GROUND-THIS: --shape-info=1:2x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_2d_nd(%arg0: tensor<384x64xf32>, %arg1: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<?x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x64x384xi8>
@@ -205,26 +212,26 @@ func.func @test_nd_qlinearmatmul_2d_nd(%arg0: tensor<384x64xf32>, %arg1: tensor<
 // CHECK-LABEL:  func.func @test_nd_qlinearmatmul_2d_nd
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<384x64xf32>, [[PARAM_1_:%.+]]: tensor<?x?x64x384xf32> {onnx.dim_params = "0:bs,1:sl"}, [[PARAM_2_:%.+]]: tensor<f32>, [[PARAM_3_:%.+]]: tensor<i8>) -> tensor<?x?x384x384xf32> {
 // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[384, 64]> : tensor<2xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.QuantizeLinear"([[PARAM_0_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<384x64xi8>
-// CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<?x?x64x384xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_9_:%.+]] = "onnx.Slice"([[VAR_8_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_6_]], [[VAR_9_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<384> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_8_:%.+]] = onnx.Constant dense<-1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.QuantizeLinear"([[PARAM_0_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<384x64xi8>
+// CHECK:           [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_8_]], [[VAR_7_]], [[VAR_6_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
 // CHECK:           [[VAR_11_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_10_]]) <{allowzero = 0 : si64}> : (tensor<?x?x64x384xf32>, tensor<3xi64>) -> tensor<?x64x384xf32>
 // CHECK:           [[VAR_12_:%.+]] = "onnx.QuantizeLinear"([[VAR_11_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64, saturate = 1 : si64}> : (tensor<?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<?x64x384xi8>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.QLinearMatMul"([[VAR_7_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_12_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<384x64xi8>, tensor<f32>, tensor<i8>, tensor<?x64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.QLinearMatMul"([[VAR_9_]], [[PARAM_2_]], [[PARAM_3_]], [[VAR_12_]], [[PARAM_2_]], [[PARAM_3_]], [[PARAM_2_]], [[PARAM_3_]]) : (tensor<384x64xi8>, tensor<f32>, tensor<i8>, tensor<?x64x384xi8>, tensor<f32>, tensor<i8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xi8>
 // CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.DequantizeLinear"([[VAR_13_]], [[PARAM_2_]], [[PARAM_3_]]) <{axis = 1 : si64}> : (tensor<?x384x384xi8>, tensor<f32>, tensor<i8>) -> tensor<?x384x384xf32>
 // CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<?x?x64x384xf32>) -> tensor<4xi64>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_5_]], [[VAR_4_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_2_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_1_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_16_]], [[VAR_17_]], [[VAR_18_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_3_]], [[VAR_2_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_5_]], [[VAR_1_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
+// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_4_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_17_]], [[VAR_18_]], [[VAR_16_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
 // CHECK:           [[VAR_20_:%.+]] = "onnx.Reshape"([[VAR_14_]], [[VAR_19_]]) <{allowzero = 0 : si64}> : (tensor<?x384x384xf32>, tensor<4xi64>) -> tensor<?x?x384x384xf32>
 // CHECK:           return [[VAR_20_]] : tensor<?x?x384x384xf32>
 // CHECK:         }
@@ -233,6 +240,9 @@ func.func @test_nd_qlinearmatmul_2d_nd(%arg0: tensor<384x64xf32>, %arg1: tensor<
 // -----
 
 // Do not rewrite because of potential broadcasting.
+// GROUND-THIS: --shape-info=0:2x3x384x64,1:1x3x64x384
+// Fixed scale and zero point; allow one quantization step (0.05) of difference.
+// GROUND-THIS: --input-value=2:val0.05,3:val0 --atol=0.06
 func.func @test_nd_qlinearmatmul_nd_nd_not_rewriting(%arg0: tensor<?x?x384x64xf32> {onnx.dim_params = "0:bs,1:sl"}, %arg1: tensor<1x?x64x384xf32> {onnx.dim_params = "1:sl"}, %arg2: tensor<f32>, %arg3: tensor<i8>) -> tensor<?x?x384x384xf32> {
   %0 = "onnx.QuantizeLinear"(%arg0, %arg2, %arg3) : (tensor<?x?x384x64xf32>, tensor<f32>, tensor<i8>) -> tensor<?x?x384x64xi8>
   %1 = "onnx.QuantizeLinear"(%arg1, %arg2, %arg3) : (tensor<1x?x64x384xf32>, tensor<f32>, tensor<i8>) -> tensor<1x?x64x384xi8>
@@ -254,6 +264,7 @@ func.func @test_nd_qlinearmatmul_nd_nd_not_rewriting(%arg0: tensor<?x?x384x64xf3
 
 // COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
 // COM: case1 - A is transposed.
+// GROUND-THIS: --shape-info=1:1x16x64x32
 func.func @test_transpose_matmul_4D_transA(%arg0: tensor<1x16x64x1xf32>, %arg1: tensor<1x16x64x?xf32>) -> (tensor<1x16x1x?xf32>) {
   %0 = "onnx.Transpose"(%arg0) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x64x1xf32>) -> tensor<1x16x1x64xf32>
   %1 = "onnx.MatMul"(%0, %arg1) : (tensor<1x16x1x64xf32>, tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32>
@@ -261,66 +272,28 @@ func.func @test_transpose_matmul_4D_transA(%arg0: tensor<1x16x64x1xf32>, %arg1: 
 
 // CHECK-LABEL:  func.func @test_transpose_matmul_4D_transA
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x16x64x1xf32>, [[PARAM_1_:%.+]]: tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32> {
-// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1, 16, 64, 1]> : tensor<4xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<[1, 16, 64, 1]> : tensor<4xi64>
-// CHECK:           [[VAR_7_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_8_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_7_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_8_:%.+]] = onnx.Constant dense<[16, 64, 1]> : tensor<3xi64>
 // CHECK:           [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<1x16x64x1xf32>, tensor<3xi64>) -> tensor<16x64x1xf32>
 // CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Transpose"([[VAR_9_]]) <{perm = [0, 2, 1]}> : (tensor<16x64x1xf32>) -> tensor<16x1x64xf32>
-// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x64x?xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_11_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<1x16x64x?xf32>, tensor<3xi64>) -> tensor<16x64x?xf32>
-// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_14_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x64x?xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Dim"([[PARAM_1_]]) <{axis = 3 : si64}> : (tensor<1x16x64x?xf32>) -> tensor<1xi64>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_7_]], [[VAR_6_]], [[VAR_11_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<1x16x64x?xf32>, tensor<3xi64>) -> tensor<16x64x?xf32>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_13_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x64x?xf32>) -> tensor<4xi64>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_16_]], [[VAR_0_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_5_]], [[VAR_4_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_0_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_20_:%.+]] = "onnx.Concat"([[VAR_18_]], [[VAR_19_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_21_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_20_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
-// CHECK:           return [[VAR_21_]] : tensor<1x16x1x?xf32>
-// CHECK:         }
-}
-
-// -----
-
-// COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
-// COM: case2 - B is transposed.
-func.func @test_transpose_matmul_4D_transB(%arg0: tensor<1x16x1x64xf32>, %arg1: tensor<1x16x?x64xf32>) -> (tensor<1x16x1x?xf32>) {
-  %0 = "onnx.Transpose"(%arg1) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x?x64xf32>) -> tensor<1x16x64x?xf32>
-  %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x16x1x64xf32>, tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32>
-  return %1 : tensor<1x16x1x?xf32>
-
-// CHECK-LABEL:  func.func @test_transpose_matmul_4D_transB
-// CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x16x1x64xf32>, [[PARAM_1_:%.+]]: tensor<1x16x?x64xf32>) -> tensor<1x16x1x?xf32> {
-// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<[1, 16, 1, 64]> : tensor<4xi64>
-// CHECK:           [[VAR_7_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_8_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_7_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<1x16x1x64xf32>, tensor<3xi64>) -> tensor<16x1x64xf32>
-// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_11_:%.+]] = "onnx.Slice"([[VAR_10_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_11_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<1x16x?x64xf32>, tensor<3xi64>) -> tensor<16x?x64xf32>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Transpose"([[VAR_13_]]) <{perm = [0, 2, 1]}> : (tensor<16x?x64xf32>) -> tensor<16x64x?xf32>
-// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.MatMul"([[VAR_9_]], [[VAR_14_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
-// CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_16_]], [[VAR_4_]], [[VAR_0_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_5_]], [[VAR_0_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_18_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_20_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_19_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_3_]], [[VAR_1_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_2_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
+// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_3_]], [[VAR_1_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_17_]], [[VAR_18_]], [[VAR_16_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_20_:%.+]] = "onnx.Reshape"([[VAR_14_]], [[VAR_19_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
 // CHECK:           return [[VAR_20_]] : tensor<1x16x1x?xf32>
 // CHECK:         }
 }
@@ -328,7 +301,45 @@ func.func @test_transpose_matmul_4D_transB(%arg0: tensor<1x16x1x64xf32>, %arg1: 
 // -----
 
 // COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
+// COM: case2 - B is transposed.
+// GROUND-THIS: --shape-info=1:1x16x32x64
+func.func @test_transpose_matmul_4D_transB(%arg0: tensor<1x16x1x64xf32>, %arg1: tensor<1x16x?x64xf32>) -> (tensor<1x16x1x?xf32>) {
+  %0 = "onnx.Transpose"(%arg1) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x?x64xf32>) -> tensor<1x16x64x?xf32>
+  %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x16x1x64xf32>, tensor<1x16x64x?xf32>) -> tensor<1x16x1x?xf32>
+  return %1 : tensor<1x16x1x?xf32>
+
+// CHECK-LABEL:  func.func @test_transpose_matmul_4D_transB
+// CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x16x1x64xf32>, [[PARAM_1_:%.+]]: tensor<1x16x?x64xf32>) -> tensor<1x16x1x?xf32> {
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1, 16, 1, 64]> : tensor<4xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<[16, 1, 64]> : tensor<3xi64>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_7_]]) <{allowzero = 0 : si64}> : (tensor<1x16x1x64xf32>, tensor<3xi64>) -> tensor<16x1x64xf32>
+// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.Dim"([[PARAM_1_]]) <{axis = 2 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<1xi64>
+// CHECK:           [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_6_]], [[VAR_9_]], [[VAR_5_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_11_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_10_]]) <{allowzero = 0 : si64}> : (tensor<1x16x?x64xf32>, tensor<3xi64>) -> tensor<16x?x64xf32>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.Transpose"([[VAR_11_]]) <{perm = [0, 2, 1]}> : (tensor<16x?x64xf32>) -> tensor<16x64x?xf32>
+// CHECK-DAG:       [[VAR_13_:%.+]] = "onnx.MatMul"([[VAR_8_]], [[VAR_12_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Slice"([[VAR_14_]], [[VAR_1_]], [[VAR_2_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_4_]], [[VAR_2_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_17_:%.+]] = "onnx.Concat"([[VAR_16_]], [[VAR_15_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_18_:%.+]] = "onnx.Reshape"([[VAR_13_]], [[VAR_17_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
+// CHECK:           return [[VAR_18_]] : tensor<1x16x1x?xf32>
+// CHECK:         }
+}
+
+// -----
+
+// COM: Z Arch15 supports transposed MatMul. Thus, rewriting a N-D transpose-matmul pattern into 3D pattern.
 // COM: case3 - both A and B are transposed.
+// GROUND-THIS: --shape-info=1:1x16x32x64
 func.func @test_transpose_matmul_4D_transA_transB(%arg0: tensor<1x16x64x1xf32>, %arg1: tensor<1x16x?x64xf32>) -> (tensor<1x16x1x?xf32>) {
   %0 = "onnx.Transpose"(%arg0) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x64x1xf32>) -> tensor<1x16x1x64xf32>
   %1 = "onnx.Transpose"(%arg1) <{perm = [0, 1, 3, 2]}> : (tensor<1x16x?x64xf32>) -> tensor<1x16x64x?xf32>
@@ -337,31 +348,30 @@ func.func @test_transpose_matmul_4D_transA_transB(%arg0: tensor<1x16x64x1xf32>, 
 
 // CHECK-LABEL:  func.func @test_transpose_matmul_4D_transA_transB
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x16x64x1xf32>, [[PARAM_1_:%.+]]: tensor<1x16x?x64xf32>) -> tensor<1x16x1x?xf32> {
-// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1, 16, 64, 1]> : tensor<4xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<[1, 16, 64, 1]> : tensor<4xi64>
-// CHECK:           [[VAR_7_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_8_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_7_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<16> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_8_:%.+]] = onnx.Constant dense<[16, 64, 1]> : tensor<3xi64>
 // CHECK:           [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<1x16x64x1xf32>, tensor<3xi64>) -> tensor<16x64x1xf32>
 // CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Transpose"([[VAR_9_]]) <{perm = [0, 2, 1]}> : (tensor<16x64x1xf32>) -> tensor<16x1x64xf32>
-// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_11_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<1x16x?x64xf32>, tensor<3xi64>) -> tensor<16x?x64xf32>
-// CHECK:           [[VAR_15_:%.+]] = "onnx.Transpose"([[VAR_14_]]) <{perm = [0, 2, 1]}> : (tensor<16x?x64xf32>) -> tensor<16x64x?xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_15_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Dim"([[PARAM_1_]]) <{axis = 2 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<1xi64>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_7_]], [[VAR_11_]], [[VAR_6_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[PARAM_1_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<1x16x?x64xf32>, tensor<3xi64>) -> tensor<16x?x64xf32>
+// CHECK:           [[VAR_14_:%.+]] = "onnx.Transpose"([[VAR_13_]]) <{perm = [0, 2, 1]}> : (tensor<16x?x64xf32>) -> tensor<16x64x?xf32>
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_14_]]) : (tensor<16x1x64xf32>, tensor<16x64x?xf32>) -> tensor<16x1x?xf32>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Shape"([[PARAM_1_]]) <{start = 0 : si64}> : (tensor<1x16x?x64xf32>) -> tensor<4xi64>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_17_]], [[VAR_4_]], [[VAR_0_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_5_]], [[VAR_4_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK-DAG:       [[VAR_20_:%.+]] = "onnx.Slice"([[VAR_6_]], [[VAR_0_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_21_:%.+]] = "onnx.Concat"([[VAR_19_]], [[VAR_20_]], [[VAR_18_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_22_:%.+]] = "onnx.Reshape"([[VAR_16_]], [[VAR_21_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
-// CHECK:           return [[VAR_22_]] : tensor<1x16x1x?xf32>
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_16_]], [[VAR_2_]], [[VAR_3_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_2_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
+// CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_3_]], [[VAR_1_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK:           [[VAR_20_:%.+]] = "onnx.Concat"([[VAR_18_]], [[VAR_19_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<2xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_21_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_20_]]) <{allowzero = 0 : si64}> : (tensor<16x1x?xf32>, tensor<4xi64>) -> tensor<1x16x1x?xf32>
+// CHECK:           return [[VAR_21_]] : tensor<1x16x1x?xf32>
 // CHECK:         }
 }
 
@@ -372,6 +382,7 @@ func.func @test_transpose_matmul_4D_transA_transB(%arg0: tensor<1x16x64x1xf32>, 
 // COM: (K^T in self-attention), split it into a permutation keeping the last
 // COM: dimension in place followed by a permutation of the last two dimensions,
 // COM: and rewrite into the 3D transpose-matmul pattern.
+// GROUND-THIS: --shape-info=0:1x12x16x64,1:1x16x12x64
 func.func @test_transpose_matmul_4D_split_transB(%arg0: tensor<1x12x?x64xf32> {onnx.dim_params = "2:S"}, %arg1: tensor<1x?x12x64xf32> {onnx.dim_params = "1:S"}) -> (tensor<1x12x?x?xf32>) {
   %0 = "onnx.Transpose"(%arg1) <{perm = [0, 2, 3, 1]}> : (tensor<1x?x12x64xf32>) -> tensor<1x12x64x?xf32>
   %1 = "onnx.MatMul"(%arg0, %0) : (tensor<1x12x?x64xf32>, tensor<1x12x64x?xf32>) -> tensor<1x12x?x?xf32>
@@ -380,31 +391,29 @@ func.func @test_transpose_matmul_4D_split_transB(%arg0: tensor<1x12x?x64xf32> {o
 // mlir2FileCheck.py
 // CHECK-LABEL:  func.func @test_transpose_matmul_4D_split_transB
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x12x?x64xf32> {onnx.dim_params = "2:S"}, [[PARAM_1_:%.+]]: tensor<1x?x12x64xf32> {onnx.dim_params = "1:S"}) -> tensor<1x12x?x?xf32> {
-// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<12> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<64> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<12> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_6_:%.+]] = "onnx.Transpose"([[PARAM_1_]]) <{perm = [0, 2, 1, 3]}> : (tensor<1x?x12x64xf32>) -> tensor<1x12x?x64xf32>
-// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_8_:%.+]] = "onnx.Slice"([[VAR_7_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_9_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_8_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_9_]]) <{allowzero = 0 : si64}> : (tensor<1x12x?x64xf32>, tensor<3xi64>) -> tensor<12x?x64xf32>
-// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Shape"([[VAR_6_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_11_]], [[VAR_4_]], [[VAR_3_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_1_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[VAR_6_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<1x12x?x64xf32>, tensor<3xi64>) -> tensor<12x?x64xf32>
-// CHECK:           [[VAR_15_:%.+]] = "onnx.Transpose"([[VAR_14_]]) <{perm = [0, 2, 1]}> : (tensor<12x?x64xf32>) -> tensor<12x64x?xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_15_]]) : (tensor<12x?x64xf32>, tensor<12x64x?xf32>) -> tensor<12x?x?xf32>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Shape"([[VAR_6_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.Dim"([[PARAM_0_]]) <{axis = 2 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<1xi64>
+// CHECK:           [[VAR_8_:%.+]] = "onnx.Concat"([[VAR_5_]], [[VAR_7_]], [[VAR_4_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<1x12x?x64xf32>, tensor<3xi64>) -> tensor<12x?x64xf32>
+// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Dim"([[PARAM_1_]]) <{axis = 1 : si64}> : (tensor<1x?x12x64xf32>) -> tensor<1xi64>
+// CHECK:           [[VAR_11_:%.+]] = "onnx.Concat"([[VAR_5_]], [[VAR_10_]], [[VAR_4_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_12_:%.+]] = "onnx.Reshape"([[VAR_6_]], [[VAR_11_]]) <{allowzero = 0 : si64}> : (tensor<1x12x?x64xf32>, tensor<3xi64>) -> tensor<12x?x64xf32>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.Transpose"([[VAR_12_]]) <{perm = [0, 2, 1]}> : (tensor<12x?x64xf32>) -> tensor<12x64x?xf32>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.MatMul"([[VAR_9_]], [[VAR_13_]]) : (tensor<12x?x64xf32>, tensor<12x64x?xf32>) -> tensor<12x?x?xf32>
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Shape"([[PARAM_0_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Shape"([[VAR_6_]]) <{start = 0 : si64}> : (tensor<1x12x?x64xf32>) -> tensor<4xi64>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Slice"([[VAR_18_]], [[VAR_4_]], [[VAR_0_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_20_:%.+]] = "onnx.Slice"([[VAR_17_]], [[VAR_5_]], [[VAR_0_]], [[VAR_5_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_21_:%.+]] = "onnx.Concat"([[VAR_20_]], [[VAR_19_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_22_:%.+]] = "onnx.Reshape"([[VAR_16_]], [[VAR_21_]]) <{allowzero = 0 : si64}> : (tensor<12x?x?xf32>, tensor<4xi64>) -> tensor<1x12x?x?xf32>
-// CHECK:           return [[VAR_22_]] : tensor<1x12x?x?xf32>
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_16_]], [[VAR_0_]], [[VAR_1_]], [[VAR_3_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.Slice"([[VAR_15_]], [[VAR_3_]], [[VAR_1_]], [[VAR_3_]], [[VAR_2_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_18_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_20_:%.+]] = "onnx.Reshape"([[VAR_14_]], [[VAR_19_]]) <{allowzero = 0 : si64}> : (tensor<12x?x?xf32>, tensor<4xi64>) -> tensor<1x12x?x?xf32>
+// CHECK:           return [[VAR_20_]] : tensor<1x12x?x?xf32>
 // CHECK:         }
 }
 
@@ -420,26 +429,22 @@ func.func @test_transpose_matmul_4D_split_transB_static(%arg0: tensor<2x12x16x64
 // CHECK-LABEL:  func.func @test_transpose_matmul_4D_split_transB_static
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<2x12x16x64xf32>, [[PARAM_1_:%.+]]: tensor<2x16x12x64xf32>) -> tensor<2x12x16x16xf32> {
 // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[2, 12, 16, 64]> : tensor<4xi64>
-// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<24> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.Transpose"([[PARAM_1_]]) <{perm = [0, 2, 1, 3]}> : (tensor<2x16x12x64xf32>) -> tensor<2x12x16x64xf32>
-// CHECK:           [[VAR_8_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_4_]], [[VAR_6_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_9_:%.+]] = "onnx.Concat"([[VAR_2_]], [[VAR_8_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_9_]]) <{allowzero = 0 : si64}> : (tensor<2x12x16x64xf32>, tensor<3xi64>) -> tensor<24x16x64xf32>
-// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_4_]], [[VAR_6_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_2_]], [[VAR_11_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[VAR_7_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<2x12x16x64xf32>, tensor<3xi64>) -> tensor<24x16x64xf32>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Transpose"([[VAR_13_]]) <{perm = [0, 2, 1]}> : (tensor<24x16x64xf32>) -> tensor<24x64x16xf32>
-// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_14_]]) : (tensor<24x16x64xf32>, tensor<24x64x16xf32>) -> tensor<24x16x16xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_5_]], [[VAR_1_]], [[VAR_6_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_6_]], [[VAR_1_]], [[VAR_6_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_18_:%.+]] = "onnx.Concat"([[VAR_17_]], [[VAR_16_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_19_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_18_]]) <{allowzero = 0 : si64}> : (tensor<24x16x16xf32>, tensor<4xi64>) -> tensor<2x12x16x16xf32>
-// CHECK:           return [[VAR_19_]] : tensor<2x12x16x16xf32>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<[24, 16, 64]> : tensor<3xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = "onnx.Transpose"([[PARAM_1_]]) <{perm = [0, 2, 1, 3]}> : (tensor<2x16x12x64xf32>) -> tensor<2x12x16x64xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_7_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_5_]]) <{allowzero = 0 : si64}> : (tensor<2x12x16x64xf32>, tensor<3xi64>) -> tensor<24x16x64xf32>
+// CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.Reshape"([[VAR_6_]], [[VAR_5_]]) <{allowzero = 0 : si64}> : (tensor<2x12x16x64xf32>, tensor<3xi64>) -> tensor<24x16x64xf32>
+// CHECK:           [[VAR_9_:%.+]] = "onnx.Transpose"([[VAR_8_]]) <{perm = [0, 2, 1]}> : (tensor<24x16x64xf32>) -> tensor<24x64x16xf32>
+// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.MatMul"([[VAR_7_]], [[VAR_9_]]) : (tensor<24x16x64xf32>, tensor<24x64x16xf32>) -> tensor<24x16x16xf32>
+// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_1_]], [[VAR_2_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_4_]], [[VAR_2_]], [[VAR_4_]], [[VAR_3_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_12_]], [[VAR_11_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[VAR_10_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<24x16x16xf32>, tensor<4xi64>) -> tensor<2x12x16x16xf32>
+// CHECK:           return [[VAR_14_]] : tensor<2x12x16x16xf32>
 // CHECK:         }
 }
 
@@ -457,25 +462,23 @@ func.func @test_transpose_matmul_4D_no_split_transB(%arg0: tensor<1x12x16x64xf32
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x12x16x64xf32>, [[PARAM_1_:%.+]]: tensor<1x64x16x12xf32>) -> tensor<1x12x16x16xf32> {
 // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1, 12, 64, 16]> : tensor<4xi64>
 // CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<[1, 12, 16, 64]> : tensor<4xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<12> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
 // CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<[12, 64, 16]> : tensor<3xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<[12, 16, 64]> : tensor<3xi64>
 // CHECK-DAG:       [[VAR_8_:%.+]] = "onnx.Transpose"([[PARAM_1_]]) <{perm = [0, 3, 1, 2]}> : (tensor<1x64x16x12xf32>) -> tensor<1x12x64x16xf32>
-// CHECK:           [[VAR_9_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_6_]], [[VAR_5_]], [[VAR_7_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_10_:%.+]] = "onnx.Concat"([[VAR_3_]], [[VAR_9_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_10_]]) <{allowzero = 0 : si64}> : (tensor<1x12x16x64xf32>, tensor<3xi64>) -> tensor<12x16x64xf32>
-// CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_6_]], [[VAR_5_]], [[VAR_7_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_13_:%.+]] = "onnx.Concat"([[VAR_3_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Reshape"([[VAR_8_]], [[VAR_13_]]) <{allowzero = 0 : si64}> : (tensor<1x12x64x16xf32>, tensor<3xi64>) -> tensor<12x64x16xf32>
-// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.MatMul"([[VAR_11_]], [[VAR_14_]]) : (tensor<12x16x64xf32>, tensor<12x64x16xf32>) -> tensor<12x16x16xf32>
-// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_7_]], [[VAR_2_]], [[VAR_7_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_2_]], [[VAR_5_]], [[VAR_7_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_18_:%.+]] = "onnx.Concat"([[VAR_16_]], [[VAR_17_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_19_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_18_]]) <{allowzero = 0 : si64}> : (tensor<12x16x16xf32>, tensor<4xi64>) -> tensor<1x12x16x16xf32>
-// CHECK:           return [[VAR_19_]] : tensor<1x12x16x16xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_7_]]) <{allowzero = 0 : si64}> : (tensor<1x12x16x64xf32>, tensor<3xi64>) -> tensor<12x16x64xf32>
+// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Reshape"([[VAR_8_]], [[VAR_6_]]) <{allowzero = 0 : si64}> : (tensor<1x12x64x16xf32>, tensor<3xi64>) -> tensor<12x64x16xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.MatMul"([[VAR_9_]], [[VAR_10_]]) : (tensor<12x16x64xf32>, tensor<12x64x16xf32>) -> tensor<12x16x16xf32>
+// CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_3_]], [[VAR_2_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_13_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_5_]], [[VAR_3_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_14_:%.+]] = "onnx.Concat"([[VAR_13_]], [[VAR_12_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_15_:%.+]] = "onnx.Reshape"([[VAR_11_]], [[VAR_14_]]) <{allowzero = 0 : si64}> : (tensor<12x16x16xf32>, tensor<4xi64>) -> tensor<1x12x16x16xf32>
+// CHECK:           return [[VAR_15_]] : tensor<1x12x16x16xf32>
 // CHECK:         }
 }
 
@@ -494,29 +497,26 @@ func.func @test_transpose_matmul_4D_split_transB_exceeding_dim(%arg0: tensor<1x1
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: tensor<1x12x1x64xf32>, [[PARAM_1_:%.+]]: tensor<1x3000000x12x64xf32>) -> tensor<1x12x1x3000000xf32> {
 // CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1, 12, 64, 3000000]> : tensor<4xi64>
 // CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<[1, 12, 1, 64]> : tensor<4xi64>
-// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<[2097152, 902848]> : tensor<2xi64>
-// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<12> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<2> : tensor<1xi64>
-// CHECK-DAG:       [[VAR_8_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = onnx.Constant dense<4> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_3_:%.+]] = onnx.Constant dense<3> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_4_:%.+]] = onnx.Constant dense<1> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_5_:%.+]] = onnx.Constant dense<0> : tensor<1xi64>
+// CHECK-DAG:       [[VAR_6_:%.+]] = onnx.Constant dense<[2097152, 902848]> : tensor<2xi64>
+// CHECK-DAG:       [[VAR_7_:%.+]] = onnx.Constant dense<[12, 64, 3000000]> : tensor<3xi64>
+// CHECK-DAG:       [[VAR_8_:%.+]] = onnx.Constant dense<[12, 1, 64]> : tensor<3xi64>
 // CHECK-DAG:       [[VAR_9_:%.+]] = "onnx.Transpose"([[PARAM_1_]]) <{perm = [0, 2, 3, 1]}> : (tensor<1x3000000x12x64xf32>) -> tensor<1x12x64x3000000xf32>
-// CHECK:           [[VAR_10_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_7_]], [[VAR_6_]], [[VAR_8_]], [[VAR_5_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_11_:%.+]] = "onnx.Concat"([[VAR_4_]], [[VAR_10_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_11_]]) <{allowzero = 0 : si64}> : (tensor<1x12x1x64xf32>, tensor<3xi64>) -> tensor<12x1x64xf32>
-// CHECK-DAG:       [[VAR_13_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_7_]], [[VAR_6_]], [[VAR_8_]], [[VAR_5_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<2xi64>
-// CHECK:           [[VAR_14_:%.+]] = "onnx.Concat"([[VAR_4_]], [[VAR_13_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<2xi64>) -> tensor<3xi64>
-// CHECK:           [[VAR_15_:%.+]] = "onnx.Reshape"([[VAR_9_]], [[VAR_14_]]) <{allowzero = 0 : si64}> : (tensor<1x12x64x3000000xf32>, tensor<3xi64>) -> tensor<12x64x3000000xf32>
-// CHECK:           [[VAR_16_:%.+]]:2 = "onnx.Split"([[VAR_15_]], [[VAR_3_]]) <{axis = 2 : si64}> : (tensor<12x64x3000000xf32>, tensor<2xi64>) -> (tensor<12x64x2097152xf32>, tensor<12x64x902848xf32>)
-// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.MatMul"([[VAR_12_]], [[VAR_16_]]#0) : (tensor<12x1x64xf32>, tensor<12x64x2097152xf32>) -> tensor<12x1x2097152xf32>
-// CHECK-DAG:       [[VAR_18_:%.+]] = "onnx.MatMul"([[VAR_12_]], [[VAR_16_]]#1) : (tensor<12x1x64xf32>, tensor<12x64x902848xf32>) -> tensor<12x1x902848xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:       [[VAR_19_:%.+]] = "onnx.Concat"([[VAR_17_]], [[VAR_18_]]) <{axis = 2 : si64}> : (tensor<12x1x2097152xf32>, tensor<12x1x902848xf32>) -> tensor<12x1x3000000xf32>
-// CHECK-DAG:       [[VAR_20_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_8_]], [[VAR_2_]], [[VAR_8_]], [[VAR_5_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
-// CHECK-DAG:       [[VAR_21_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_2_]], [[VAR_6_]], [[VAR_8_]], [[VAR_5_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
-// CHECK:           [[VAR_22_:%.+]] = "onnx.Concat"([[VAR_20_]], [[VAR_21_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
-// CHECK:           [[VAR_23_:%.+]] = "onnx.Reshape"([[VAR_19_]], [[VAR_22_]]) <{allowzero = 0 : si64}> : (tensor<12x1x3000000xf32>, tensor<4xi64>) -> tensor<1x12x1x3000000xf32>
-// CHECK:           return [[VAR_23_]] : tensor<1x12x1x3000000xf32>
+// CHECK-DAG:       [[VAR_10_:%.+]] = "onnx.Reshape"([[PARAM_0_]], [[VAR_8_]]) <{allowzero = 0 : si64}> : (tensor<1x12x1x64xf32>, tensor<3xi64>) -> tensor<12x1x64xf32>
+// CHECK-DAG:       [[VAR_11_:%.+]] = "onnx.Reshape"([[VAR_9_]], [[VAR_7_]]) <{allowzero = 0 : si64}> : (tensor<1x12x64x3000000xf32>, tensor<3xi64>) -> tensor<12x64x3000000xf32>
+// CHECK:           [[VAR_12_:%.+]]:2 = "onnx.Split"([[VAR_11_]], [[VAR_6_]]) <{axis = 2 : si64}> : (tensor<12x64x3000000xf32>, tensor<2xi64>) -> (tensor<12x64x2097152xf32>, tensor<12x64x902848xf32>)
+// CHECK-DAG:       [[VAR_13_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_12_]]#0) : (tensor<12x1x64xf32>, tensor<12x64x2097152xf32>) -> tensor<12x1x2097152xf32>
+// CHECK-DAG:       [[VAR_14_:%.+]] = "onnx.MatMul"([[VAR_10_]], [[VAR_12_]]#1) : (tensor<12x1x64xf32>, tensor<12x64x902848xf32>) -> tensor<12x1x902848xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[VAR_15_:%.+]] = "onnx.Concat"([[VAR_13_]], [[VAR_14_]]) <{axis = 2 : si64}> : (tensor<12x1x2097152xf32>, tensor<12x1x902848xf32>) -> tensor<12x1x3000000xf32>
+// CHECK-DAG:       [[VAR_16_:%.+]] = "onnx.Slice"([[VAR_0_]], [[VAR_3_]], [[VAR_2_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+// CHECK-DAG:       [[VAR_17_:%.+]] = "onnx.Slice"([[VAR_1_]], [[VAR_5_]], [[VAR_3_]], [[VAR_5_]], [[VAR_4_]]) : (tensor<4xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<3xi64>
+// CHECK:           [[VAR_18_:%.+]] = "onnx.Concat"([[VAR_17_]], [[VAR_16_]]) <{axis = 0 : si64}> : (tensor<3xi64>, tensor<1xi64>) -> tensor<4xi64>
+// CHECK:           [[VAR_19_:%.+]] = "onnx.Reshape"([[VAR_15_]], [[VAR_18_]]) <{allowzero = 0 : si64}> : (tensor<12x1x3000000xf32>, tensor<4xi64>) -> tensor<1x12x1x3000000xf32>
+// CHECK:           return [[VAR_19_]] : tensor<1x12x1x3000000xf32>
 // CHECK:         }
 }

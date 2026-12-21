@@ -1,3 +1,5 @@
+include(Runtime/omp/OMOpenMP.cmake)
+
 add_subdirectory(Compiler)
 add_subdirectory(Runtime)
 add_subdirectory(Support)

@@ -67,10 +67,38 @@ def execute_commands(cmds, dynamic_inputs_dims):
     subprocess.run(cmds, env=my_env, check=True)
 
 
+_omp_runtime = None
+
+
+def load_omp_runtime():
+    """Load the build's shared OpenMP runtime, if it has one.
+
+    A model that links the shared libomp (--parallel, or NNPA with zDNNx
+    built with ZDNNX_WITH_OMP) can only be opened by a plain dlopen once
+    libomp is in the process. OMExecutionSession loads it, but only when a
+    session is created, which is after check_instruction opens the model.
+    Load it the same way: by path, from RUNTIME_DIR/onnx-mlir (see
+    src/Runtime/OMOMPRuntimeLoader.c); the model then binds to it by name.
+    Its base name is the build's ONNX_MLIR_OMP_RUNTIME_NAME (libomp unless
+    onnx-mlir was configured with another one).
+    """
+    global _omp_runtime
+    if _omp_runtime is not None or sys.platform not in ("linux", "darwin"):
+        return
+    name = os.getenv("ONNX_MLIR_OMP_RUNTIME_NAME", "libomp")
+    name += ".dylib" if sys.platform == "darwin" else ".so"
+    path = os.path.join(RUNTIME_DIR, "onnx-mlir", name)
+    if os.path.exists(path):
+        # RTLD_LOCAL, as OMOMPRuntimeLoader.c, so that its GOMP_* and omp_*
+        # do not take over other libraries' calls. Never closed.
+        _omp_runtime = ctypes.CDLL(path, mode=os.RTLD_LAZY | os.RTLD_LOCAL)
+
+
 def check_instruction(test_name, exec_name):
     if args.instruction_check and test_name in variables.test_to_enable_symbol_dict:
         symbol_name = variables.test_to_enable_symbol_dict[test_name]
         if symbol_name:
+            load_omp_runtime()
             lib = ctypes.cdll.LoadLibrary(exec_name)
             # Raise AttributeError if symbol undefined
             symbol = getattr(lib, symbol_name)

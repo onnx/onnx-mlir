@@ -75,7 +75,6 @@ static bool transposeKeepsLastDim(ArrayAttr perm) {
 }
 
 /// Try to interpret \p reshape as a split (outRank == inRank + 1).
-/// Mirrors PatternsForExtendedLayoutTransform::locateReshapeSplit exactly.
 /// On success fills \p axis and \p factor and returns true.
 static bool detectSplitReshape(ONNXReshapeOp reshape, int64_t &axis,
     int64_t &factor, const DimAnalysis *dimAnalysis) {
@@ -122,7 +121,6 @@ static bool detectSplitReshape(ONNXReshapeOp reshape, int64_t &axis,
 }
 
 /// Try to interpret \p reshape as a merge (outRank == inRank - 1).
-/// Mirrors PatternsForExtendedLayoutTransform::locateReshapeMerge exactly.
 /// On success fills \p axis and returns true.
 static bool detectMergeReshape(
     ONNXReshapeOp reshape, int64_t &axis, const DimAnalysis *dimAnalysis) {

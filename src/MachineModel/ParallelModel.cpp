@@ -49,12 +49,13 @@ void ParallelModel::finalize() {
 // =============================================================================
 // Per-target values.
 //
-// Of these, only forkCost and the memcpy fields come from measurements
-// (forkCost with amodels/micro-bench/fork_cost, which links onnx-mlir's OpenMP
-// runtime); the collapse knobs are estimates, the same for every target.
-// Measured times are converted into work units at the time of a simple
-// instruction of the target's cost model (CostModel.hpp). Adding a target is a
-// subclass here and a line in MachineModel::create.
+// Of these, only forkCost and the memcpy fields come from measurements, which
+// utils/MachineMicroBench/parallel.py fork makes and prints as a constructor
+// (it links onnx-mlir's OpenMP runtime); the collapse knobs are estimates, the
+// same for every target. Measured times are converted into work units at the
+// time of a simple instruction of the target's cost model (CostModel.hpp).
+// Adding a target is a subclass here and a line in MachineModel::create; see
+// utils/MachineMicroBench/README.md.
 
 // IBM z17 (arch15). Measured 2026-11-20 on Linux on Z, one thread per core,
 // default wait policy: an empty region costs 86 / 530 / 925 ns at 1 / 4 / 8
