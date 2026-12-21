@@ -99,3 +99,24 @@ func.func @test_scatternd_i32() -> (tensor<4x4x4xi32>) {
 }
 
 // -----
+
+//===----------------------------------------------------------------------===//
+/// pad tests
+
+// Negative pads that yield a negative output dimension are not folded.
+func.func @test_pad_negative_output_dim() -> tensor<*xf32> {
+  %data = onnx.Constant dense<[1.0, 2.0, 3.0]> : tensor<3xf32>
+  %pads = onnx.Constant dense<[-5, 1]> : tensor<2xi64>
+  %non = "onnx.NoValue"() {value} : () -> none
+  %1 = "onnx.Pad"(%data, %pads, %non, %non) { mode = "constant" } : (tensor<3xf32>, tensor<2xi64>, none, none) -> tensor<*xf32>
+  onnx.Return %1 : tensor<*xf32>
+
+// CHECK-LABEL:  func.func @test_pad_negative_output_dim
+// CHECK-SAME:   () -> tensor<*xf32> {
+// CHECK-DAG:       [[VAR_0_:%.+]] = onnx.Constant dense<[1.000000e+00, 2.000000e+00, 3.000000e+00]> : tensor<3xf32>
+// CHECK-DAG:       [[VAR_1_:%.+]] = onnx.Constant dense<[-5, 1]> : tensor<2xi64>
+// CHECK-DAG:       [[VAR_2_:%.+]] = "onnx.NoValue"() <{value}> : () -> none
+// CHECK:           [[VAR_3_:%.+]] = "onnx.Pad"([[VAR_0_]], [[VAR_1_]], [[VAR_2_]], [[VAR_2_]]) <{mode = "constant"}> : (tensor<3xf32>, tensor<2xi64>, none, none) -> tensor<*xf32>
+// CHECK:           onnx.Return [[VAR_3_]] : tensor<*xf32>
+// CHECK:         }
+}

@@ -961,6 +961,24 @@ Value ConstPropSlice(
 // Code to perform constant propagation for PadOp.
 //===----------------------------------------------------------------------===//
 
+bool hasNonNegativePadOutputShape(Value resOp) {
+  Operation *op = resOp.getDefiningOp();
+  ONNXPadOpShapeHelper shapeHelper(op, {});
+  if (failed(shapeHelper.computeShape()))
+    return false;
+  SmallVector<int64_t> pads;
+  IndexExpr::getLiteral(shapeHelper.pads, pads);
+  Value data = cast<ONNXPadOp>(op).getData();
+  ArrayRef<int64_t> dataShape =
+      getConstValueElements(data).getShapedType().getShape();
+  size_t rank = dataShape.size();
+  for (size_t i = 0; i < rank; ++i) {
+    if (dataShape[i] + pads[i] + pads[i + rank] < 0)
+      return false;
+  }
+  return true;
+}
+
 Value ConstPropPad(PatternRewriter &rewriter, Value replacingValue, Value data,
     Value padValue) {
   Operation *op = replacingValue.getDefiningOp();
