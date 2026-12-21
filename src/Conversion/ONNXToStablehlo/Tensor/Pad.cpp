@@ -44,18 +44,6 @@ struct ONNXPadOpLoweringToStablehlo : public ConversionPattern {
     int64_t rank = inputType.getRank();
 
     Type outputType = *op->result_type_begin();
-    if (!constantValue || isNoneValue(constantValue)) {
-      // Pad with zeros by default
-      constantValue = stablehlo::ConstantOp::create(rewriter, loc,
-          DenseElementsAttr::get(mlir::RankedTensorType::get({}, elemType),
-              rewriter.getZeroAttr(elemType)));
-    } else {
-      // constantValue might be 1D tensor, reshape it to scalar
-      ShapedType constantType = mlir::cast<ShapedType>(constantValue.getType());
-      if (constantType.getRank() != 0)
-        constantValue = stablehlo::ReshapeOp::create(
-            rewriter, loc, RankedTensorType::get({}, elemType), constantValue);
-    }
     SmallVector<int64_t> edgePaddingLowVec(rank, 0);
     SmallVector<int64_t> edgePaddingHighVec(rank, 0);
     SmallVector<int64_t> interiorPaddingVec(rank, 0);
@@ -81,6 +69,19 @@ struct ONNXPadOpLoweringToStablehlo : public ConversionPattern {
             op, "Negative pads need a static axis with a non-negative size");
       edgePaddingLowVec[i] = low;
       edgePaddingHighVec[i] = high;
+    }
+
+    if (!constantValue || isNoneValue(constantValue)) {
+      // Pad with zeros by default
+      constantValue = stablehlo::ConstantOp::create(rewriter, loc,
+          DenseElementsAttr::get(mlir::RankedTensorType::get({}, elemType),
+              rewriter.getZeroAttr(elemType)));
+    } else {
+      // constantValue might be 1D tensor, reshape it to scalar
+      ShapedType constantType = mlir::cast<ShapedType>(constantValue.getType());
+      if (constantType.getRank() != 0)
+        constantValue = stablehlo::ReshapeOp::create(
+            rewriter, loc, RankedTensorType::get({}, elemType), constantValue);
     }
 
     mlir::DenseI64ArrayAttr edgePaddingLow =
