@@ -2062,6 +2062,59 @@ func.func @test_pad_empty() -> tensor<*xf16> {
 
 // -----
 
+// Negative pads remove elements: crop row 0, pad 1 column at the start, and
+// crop 2 columns at the end.
+func.func @test_pad_negative() -> tensor<*xf32> {
+  %data = onnx.Constant dense<[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]> : tensor<3x3xf32>
+  %pads = onnx.Constant dense<[-1, 1, 0, -2]> : tensor<4xi64>
+  %non = "onnx.NoValue"() {value} : () -> none
+  %1 = "onnx.Pad"(%data, %pads, %non, %non) { mode = "constant" } : (tensor<3x3xf32>, tensor<4xi64>, none, none) -> tensor<*xf32>
+  onnx.Return %1 : tensor<*xf32>
+
+// CHECK-LABEL:  func.func @test_pad_negative
+// CHECK-SAME:   () -> tensor<2x2xf32> {
+// CHECK:           [[VAR_0_:%.+]] = onnx.Constant dense<{{.}}[0.000000e+00, 4.000000e+00], [0.000000e+00, 7.000000e+00]{{.}}> : tensor<2x2xf32>
+// CHECK:           onnx.Return [[VAR_0_]] : tensor<2x2xf32>
+// CHECK:         }
+}
+
+// -----
+
+// Removing more elements than the axis has leaves only padding.
+func.func @test_pad_negative_all_removed() -> tensor<*xf32> {
+  %data = onnx.Constant dense<[1.0, 2.0, 3.0]> : tensor<3xf32>
+  %pads = onnx.Constant dense<[-5, 3]> : tensor<2xi64>
+  %val = onnx.Constant dense<2.5> : tensor<f32>
+  %non = "onnx.NoValue"() {value} : () -> none
+  %1 = "onnx.Pad"(%data, %pads, %val, %non) { mode = "constant" } : (tensor<3xf32>, tensor<2xi64>, tensor<f32>, none) -> tensor<*xf32>
+  onnx.Return %1 : tensor<*xf32>
+
+// CHECK-LABEL:  func.func @test_pad_negative_all_removed
+// CHECK-SAME:   () -> tensor<1xf32> {
+// CHECK:           [[VAR_0_:%.+]] = onnx.Constant dense<2.500000e+00> : tensor<1xf32>
+// CHECK:           onnx.Return [[VAR_0_]] : tensor<1xf32>
+// CHECK:         }
+}
+
+// -----
+
+// Pad 2 rows at the start and crop 1 column at the start.
+func.func @test_pad_negative_pad_and_crop() -> tensor<*xf32> {
+  %data = onnx.Constant dense<[[1.0, 2.0]]> : tensor<1x2xf32>
+  %pads = onnx.Constant dense<[2, -1, 0, 0]> : tensor<4xi64>
+  %non = "onnx.NoValue"() {value} : () -> none
+  %1 = "onnx.Pad"(%data, %pads, %non, %non) { mode = "constant" } : (tensor<1x2xf32>, tensor<4xi64>, none, none) -> tensor<*xf32>
+  onnx.Return %1 : tensor<*xf32>
+
+// CHECK-LABEL:  func.func @test_pad_negative_pad_and_crop
+// CHECK-SAME:   () -> tensor<3x1xf32> {
+// CHECK:           [[VAR_0_:%.+]] = onnx.Constant dense<{{.}}[0.000000e+00], [0.000000e+00], [2.000000e+00]{{.}}> : tensor<3x1xf32>
+// CHECK:           onnx.Return [[VAR_0_]] : tensor<3x1xf32>
+// CHECK:         }
+}
+
+// -----
+
 // pad const prop doesn't support edge mode
 func.func @test_pad_edge() -> tensor<*xf16> {
   %data = onnx.Constant dense<3.14> : tensor<3x2xf16>

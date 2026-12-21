@@ -103,6 +103,10 @@ def IsMatMulIntegerRhsZero: Constraint<
 def SatisfiesExpansionBound: Constraint<
   CPred<"satisfiesExpansionBound($_self)">>;
 
+def HasNonNegativePadOutputShape: Constraint<
+  CPred<"hasNonNegativePadOutputShape($_self)">,
+  "Pad output dimensions are all non-negative">;
+
 class IsNotDisabled<string name>: Constraint<
   CPred<"isNotDisabled(\"" # name # "\")">>;
 
@@ -1095,7 +1099,8 @@ def PadOfConst : NamedPat<"PadOfConst",
     [(IsFromDenseONNXConstantOp:$pads),
      (IsFromDenseONNXConstantOpOrNone:$constant_value),
      (IsFromDenseONNXConstantOpOrNone:$axes),
-     (EqualString<"constant"> $mode)]>;
+     (EqualString<"constant"> $mode),
+     (HasNonNegativePadOutputShape:$resOp)]>;
 
 //===----------------------------------------------------------------------===//
 // Patterns to enable opportunities with Concat operations.
