@@ -36,6 +36,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Math/Transforms/Passes.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
@@ -49,6 +50,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
@@ -225,8 +227,10 @@ void populateAffineAndKrnlToLLVMConversion(RewritePatternSet &patterns,
   // Required when ProcessStickData emits subviews with strided result types
   // (e.g. memref<4x8xf32> -> memref<1x8xf32, strided<[8,1]>>).
   memref::populateExpandStridedMetadataPatterns(patterns);
-  // Use polynomial approximation for math.{tanh, sin, cos and exp} for better
-  // performance.
+  // Approximate math ops that are left without a MathToLLVM lowering (e.g.
+  // erf). Ops that MathToLLVM lowers, such as tanh and exp, become LLVM
+  // intrinsics here instead; tanh and erf are approximated before this
+  // conversion in ConvertKrnlToLLVMPass::runOnOperation.
   populateMathPolynomialApproximationPatterns(patterns);
   arith::populateArithExpandOpsPatterns(patterns);
   populateMathToLLVMConversionPatterns(typeConverter, patterns);
@@ -1086,6 +1090,26 @@ void ConvertKrnlToLLVMPass::runOnOperation() {
     func->setAttr(LLVM::LLVMDialect::getEmitCWrapperAttrName(),
         UnitAttr::get(&getContext()));
   }
+
+  // Approximate tanh and erf before the conversion below, where MathToLLVM
+  // would lower tanh to a libm call. Exp, log, sin and cos stay on libm: their
+  // approximations are inaccurate for some inputs (see #3778).
+  auto isApproximated = [](StringRef name) {
+    return name == math::TanhOp::getOperationName() ||
+           name == math::ErfOp::getOperationName();
+  };
+  SmallVector<Operation *> mathOps;
+  module.walk([&](Operation *op) {
+    if (isApproximated(op->getName().getStringRef()))
+      mathOps.push_back(op);
+  });
+  RewritePatternSet approximationPatterns(ctx);
+  populateMathF32ExpansionPatterns(approximationPatterns, isApproximated);
+  populateMathPolynomialApproximationPatterns(
+      approximationPatterns, isApproximated);
+  (void)applyOpPatternsGreedily(mathOps, std::move(approximationPatterns),
+      GreedyRewriteConfig().setStrictness(
+          GreedyRewriteStrictness::ExistingAndNewOps));
 
   // Define the target for this lowering i.e. the LLVM dialect.
   ConversionTarget target(*ctx);
