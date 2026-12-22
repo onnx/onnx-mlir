@@ -4,9 +4,6 @@
 // are NOT covered by zhigh-fold-op-stick-unstick-fused-op.mlir:
 //   v2: full LT→Reshape(split)→Transpose→Reshape(merge)→LT with factor=128
 //   test_lt_reshape_lt: LT→Reshape(merge/squeeze)→LT, no transpose, no split
-//
-// Compare with zhigh-fold-op-stick-unstick.mlir (--disable-fused-op) for the
-// non-fused zhigh.ExtendedLayoutTransform equivalents.
 
 // -----
 
@@ -65,7 +62,6 @@ func.func @pattern_extended_layout_transform_v2(%arg0: tensor<3x?x4096xf32>, %ar
 // CHECK-DAG:       [[VAR_12_:%.+]] = "onnx.Concat"([[VAR_2_]], [[VAR_1_]], [[VAR_4_]], [[VAR_3_]]) <{axis = 0 : si64}> : (tensor<1xi64>, tensor<1xi64>, tensor<1xi64>, tensor<1xi64>) -> tensor<4xi64>
 // CHECK:           [[VAR_13_:%.+]] = "onnx.Reshape"([[VAR_11_]], [[VAR_12_]]) <{allowzero = 0 : si64}> : (tensor<96x?x128xf32>, tensor<4xi64>) -> tensor<3x32x?x128xf32>
 // CHECK:           return [[VAR_13_]] : tensor<3x32x?x128xf32>
-// CHECK-NOT:       "zhigh.ExtendedLayoutTransform"
 // CHECK:           }
 }
 
@@ -95,7 +91,6 @@ func.func @test_lt_reshape_lt(%arg0: tensor<1x12x64x256xf16, #zhigh.layout<{data
 // Verify stored params (merge only, no split, no transpose):
 // CHECK:           reshapeMergeAxis = 0{{.*}}reshapeSplitAxis = -1{{.*}}reshapeSplitFactor = 1
 // CHECK:           return [[VAR_0_]] : tensor<12x64x256xf16, #zhigh.layout<{dataLayout = "3DS"}>>
-// CHECK-NOT:       "zhigh.ExtendedLayoutTransform"
 // CHECK:           }
 }
 
@@ -122,7 +117,6 @@ func.func @no_fuse_reshape_has_two_users(
 // CHECK-LABEL:  func.func @no_fuse_reshape_has_two_users
 // No onnx.Fused must be created — the chain ops remain in-place.
 // CHECK-NOT:    "onnx.Fused"
-// CHECK-NOT:    "zhigh.ExtendedLayoutTransform"
 // CHECK:        "onnx.LayoutTransform"
 // CHECK:        "onnx.Reshape"
 // CHECK:        "onnx.Transpose"

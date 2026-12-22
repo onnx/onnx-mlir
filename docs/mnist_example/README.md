@@ -246,6 +246,8 @@ Now, putting everything together, we invoke g++ to compile and link together the
 g++ --std=c++11 -O3 mnist.cpp ./mnist.so -o mnist -I $ONNX_MLIR_INCLUDE
 ```
 
+If the model was compiled with `--parallel`, it needs onnx-mlir's shared OpenMP runtime, `libomp.so`, which this program does not load by itself. Either compile the model with `--omp-runtime=static` as well, or make the runtime findable, for example with `export LD_LIBRARY_PATH=<onnx-mlir>/lib/onnx-mlir` (`DYLD_LIBRARY_PATH` on macOS). See [OpenMPRuntime.md](../OpenMPRuntime.md#running-shared-models).
+
 Now run it by calling `./mnist`! It outputs the following for the image in the test:
 
 ```shell

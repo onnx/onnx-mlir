@@ -33,6 +33,7 @@ packages = ["src/OMPyCompile"]
 [tool.hatch.build]
 include = [
   "src/OMPyCompile/lib/*",
+  "src/OMPyCompile/lib/onnx-mlir/*",
   "src/OMPyCompile/bin/*"
 ]
 
