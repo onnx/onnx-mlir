@@ -726,7 +726,8 @@ struct ZHighToZLowQuantizedStickOpLowering : public ConversionPattern {
         if (xIsZTensorOfDLF16) {
           // Call will test that we can handle the specific xLayout.
           emitDynamicQuantizationLinearMinMaxFromStickifiedInput(rewriter, loc,
-              op, X, xLayout, inputMin, inputMax, enableSIMD, enableParallel);
+              op, op->getOperand(0), X, xLayout, inputMin, inputMax, enableSIMD,
+              enableParallel);
         } else {
           // Proceed with computing min/max using normal tensor of normal types.
           assert(xLayout == nullptr && "expected no layout");
@@ -2536,10 +2537,10 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
     if (dlf16ToF32) {
       assert(UnifiedStickSupport::stickLen == 64 &&
              "used 64 in FusedExtendedLayoutTransform");
-      UnifiedStickSupport inputUSS(create.krnl, fusedOp.getInputs()[0],
-          inputVal, /*read*/ true, false, disableSaturation);
-      UnifiedStickSupport outputUSS(create.krnl, outputVal, allocVal,
-          /*write*/ false, true, disableSaturation);
+      UnifiedStickSupport inputUSS = UnifiedStickSupport::read(
+          create.krnl, fusedOp.getInputs()[0], inputVal);
+      UnifiedStickSupport outputUSS = UnifiedStickSupport::write(
+          create.krnl, outputVal, allocVal, disableSaturation);
       conversionSupportUSS.list = {inputUSS, outputUSS};
     }
 
@@ -2806,16 +2807,10 @@ struct ZHighToZLowFusedExpandMulStickLowering
 
     // USS list: 1 read (input) + N writes (same output tensor/alloc, N
     // distinct instances so each can carry its own beforeStickLoop offset).
-    SmallVector<Value, 8> ussVals{inputTensor}, ussMemRefs{inputMemRef};
-    BitVector isReads(1 + N, false), isWrites(1 + N, false);
-    isReads[0] = true;
-    for (int64_t n = 0; n < N; ++n) {
-      ussVals.push_back(outputTensor);
-      ussMemRefs.push_back(allocVal);
-      isWrites[1 + n] = true;
-    }
-    UnifiedStickSupportList uss(
-        create.krnl, ussVals, ussMemRefs, isReads, isWrites, disableSaturation);
+    UnifiedStickSupportList uss;
+    uss.addRead(create.krnl, inputTensor, inputMemRef);
+    for (int64_t n = 0; n < N; ++n)
+      uss.addWrite(create.krnl, outputTensor, allocVal, disableSaturation);
     // A neutral (1.f) scalar means the source chain had no Mul op at all
     // (ExpandMulStickFusionHelper::detectIfBeneficial leaves mulScalar at its
     // default when the Mul step is absent); skip the multiply entirely
@@ -3175,26 +3170,16 @@ struct ZHighToZLowFusedConcatExpandStickLowering
     // result (shared by both operands' loops, one instance is enough since
     // each operand's loop calls beforeStickLoop with its own offset before
     // using it, just like the N stickified-output instances above).
-    SmallVector<Value, 8> ussVals{input1Tensor, input2Tensor},
-        ussMemRefs{input1MemRef, input2MemRef};
-    BitVector isReads(2 + N, false), isWrites(2 + N, false);
-    isReads[0] = true;
-    isReads[1] = true;
-    for (int64_t n = 0; n < N; ++n) {
-      ussVals.push_back(outputTensor);
-      ussMemRefs.push_back(allocVal);
-      isWrites[2 + n] = true;
-    }
+    UnifiedStickSupportList uss;
+    uss.addRead(create.krnl, input1Tensor, input1MemRef);
+    uss.addRead(create.krnl, input2Tensor, input2MemRef);
+    for (int64_t n = 0; n < N; ++n)
+      uss.addWrite(
+          create.krnl, outputTensor, allocVal, effectiveDisableSaturation);
     std::optional<int64_t> concatWriteIdx;
-    if (fusion.yieldConcatResult) {
-      concatWriteIdx = ussVals.size();
-      ussVals.push_back(concatResultTensor);
-      ussMemRefs.push_back(concatAlloc);
-      isReads.push_back(false);
-      isWrites.push_back(true);
-    }
-    UnifiedStickSupportList uss(create.krnl, ussVals, ussMemRefs, isReads,
-        isWrites, effectiveDisableSaturation);
+    if (fusion.yieldConcatResult)
+      concatWriteIdx = uss.addWrite(create.krnl, concatResultTensor,
+          concatAlloc, effectiveDisableSaturation);
 
     if (A > 0) {
       ValueRange outerLoopDef = create.krnl.defineLoops(A);
@@ -3395,13 +3380,13 @@ struct ZHighToZLowFusedUnstickSplitHeadsLowering
 
     // One read reference for the stickified input, one write reference per
     // F32 output. Stick-3DS outputs use krnl.memcpy instead.
-    UnifiedStickSupport inputUSS(create.krnl, inputTensor, inputMemRef,
-        /*read*/ true, /*write*/ false, disableSaturation);
+    UnifiedStickSupport inputUSS =
+        UnifiedStickSupport::read(create.krnl, inputTensor, inputMemRef);
     SmallVector<std::optional<UnifiedStickSupport>, 4> outputUSS(N);
     for (int64_t k = 0; k < N; ++k)
       if (!isStick(k))
-        outputUSS[k].emplace(create.krnl, fusedOp.getOutputs()[k], allocs[k],
-            /*read*/ false, /*write*/ true, disableSaturation);
+        outputUSS[k] = UnifiedStickSupport::write(
+            create.krnl, fusedOp.getOutputs()[k], allocs[k], disableSaturation);
     // Values copied per memcpy for stick-3DS outputs: one head (D == 32) or
     // one whole stick (D % 64 == 0).
     int64_t copyLen = std::min(D, stickLen);
@@ -3585,11 +3570,11 @@ struct ZHighToZLowFusedMulAddStickLowering
     assert(tile % archVL == 0 && D % tile == 0 && "D == 32 or D % 64 == 0");
 
     // Read references (A0, A1, B0, B1) and one write reference (the stick).
-    BitVector isReads(4, true), isWrites(4, false);
-    UnifiedStickSupportList readUSS(create.krnl, operandTensors, operandMemRefs,
-        isReads, isWrites, disableSaturation);
-    UnifiedStickSupport outputUSS(create.krnl, outputTensor, allocVal,
-        /*read*/ false, /*write*/ true, disableSaturation);
+    UnifiedStickSupportList readUSS;
+    for (auto [tensor, memRef] : llvm::zip(operandTensors, operandMemRefs))
+      readUSS.addRead(create.krnl, tensor, memRef);
+    UnifiedStickSupport outputUSS = UnifiedStickSupport::write(
+        create.krnl, outputTensor, allocVal, disableSaturation);
     // A neutral (1.f) scalar means no scalar Mul (or a Mul by one): skip it.
     bool hasMulScalar = fusion.mulScalar != 1.0f;
     Value scalarConst = hasMulScalar
