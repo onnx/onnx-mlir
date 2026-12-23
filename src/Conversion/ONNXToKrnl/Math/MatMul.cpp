@@ -227,7 +227,12 @@ struct ONNXMatMulOpLowering : public OpConversionPattern<ONNXMatMulOp> {
 
     // Default values.
     // Right can only tile i and k by (possibly distinct) multiple of VL.
+    // The kernel keeps iRegTile accumulators, plus one vector of A and one of
+    // B, in vector registers: use 2 * VL rows only if they fit.
     iRegTile = 2 * VL; // SIMD dim during multi-reduction.
+    int64_t regs = MachineModel::simd().getArchVectorRegisterNum();
+    if (regs > 0 && iRegTile + 2 > regs)
+      iRegTile = VL;
     jRegTile = 1;
     kRegTile = 16 * VL; // SIMD dim during multiplication.
 
